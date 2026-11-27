@@ -1,0 +1,153 @@
+# Builds DOAXBV for iPhone / iPad (tools/build_ios.sh) on a GitHub macOS runner.
+#
+# This repository holds only source code and may be public. default.xbe and the
+# built game app stay in a PRIVATE repository, named like this one plus
+# "-private": default.xbe in its release tagged "xbe", each new
+# DOAXBV-LiveContainer.ipa in its release tagged "latest". The secret
+# PRIVATE_REPO_TOKEN is a fine-grained token with Contents: read and write on
+# that repository only. Nothing built from the disc is uploaded here: anyone
+# can download a public repository's artifacts, and the game app holds code
+# generated from the disc. Its full build log can show that code too, so a
+# failed game build's logs also go to the private repository (release "logs").
+#
+# mode "check" needs no disc: it builds the whole pipeline around a stub runner
+# (port/check) and uploads DOAXBV-check.ipa here as an artifact.
+name: iOS build
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "ipa: the game (needs default.xbe in the private release 'xbe') / check: the pipeline without the game"
+        type: choice
+        options: [ipa, check]
+        default: ipa
+  push:
+    branches: [main]
+    paths: ['port/**', 'tools/**', '.github/workflows/ios.yml']
+
+permissions:
+  contents: read
+
+env:
+  PRIVATE_REPO: ${{ github.repository }}-private
+  MODE: ${{ github.event_name == 'push' && 'check' || inputs.mode }}
+
+concurrency:
+  group: ios-build-${{ github.event_name == 'push' && 'check' || inputs.mode }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Tools (newest Xcode with an iOS SDK)
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          found = []
+          for app in pathlib.Path('/Applications').glob('Xcode*.app'):
+              dev = str(app / 'Contents/Developer')
+              r = subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'],
+                                 env={**os.environ, 'DEVELOPER_DIR': dev}, capture_output=True, text=True)
+              if r.returncode == 0:
+                  found.append((tuple(int(p) for p in r.stdout.strip().split('.')), dev))
+          if not found:
+              raise SystemExit('No Xcode with an iOS SDK')
+          version, dev = max(found)
+          if version < (17,):
+              raise SystemExit(f'iOS SDK {version} is too old')
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f'DEVELOPER_DIR={dev}\n')
+          print('Xcode', dev, 'iOS SDK', '.'.join(map(str, version)))
+          PY
+          command -v ninja >/dev/null || brew install ninja
+          cmake --version | head -1
+
+      - name: default.xbe and icon (private repository, release "xbe")
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::The secret PRIVATE_REPO_TOKEN is missing."; exit 1; fi
+          if ! gh release download xbe -R "$PRIVATE_REPO" --pattern default.xbe --dir . ; then
+            echo "::error::No default.xbe in the release tagged 'xbe' of $PRIVATE_REPO (or the token cannot read it)."
+            exit 1
+          fi
+          ls -l default.xbe
+          gh release download xbe -R "$PRIVATE_REPO" --pattern icon.png --dir . 2>/dev/null \
+            && file icon.png | grep -q PNG && echo "icon: from the private repository" || rm -f icon.png
+
+      - name: Dependencies (cache)
+        uses: actions/cache@v4
+        with:
+          path: build/deps
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('tools/pins.env', 'tools/patch_sdl_ios.py', 'tools/build_ios.sh') }}
+
+      - name: Build
+        env:
+          DOAXBV_IOS_CHECK: ${{ env.MODE == 'check' && '1' || '' }}
+          DOAXBV_ICON: icon.png
+          DOAXBV_PORT_VERSION: ${{ github.sha }}
+        run: |
+          export DOAXBV_PORT_VERSION="$(git describe --always --tags 2>/dev/null || echo "${DOAXBV_PORT_VERSION::7}")"
+          bash tools/build_ios.sh default.xbe
+
+      - name: DOAXBV-check.ipa (artifact; no game code)
+        if: env.MODE == 'check'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DOAXBV-check
+          path: |
+            out/DOAXBV-check.ipa
+            out/DOAXBV-check.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check-build logs
+        if: env.MODE == 'check' && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-logs
+          path: |
+            build/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: DOAXBV-LiveContainer.ipa (private repository, release "latest")
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release view latest -R "$PRIVATE_REPO" >/dev/null 2>&1 ||
+            gh release create latest -R "$PRIVATE_REPO" --title "DOAXBV-LiveContainer.ipa" --notes "The latest build (replaced by each run)."
+          gh release upload latest out/DOAXBV-LiveContainer.ipa out/DOAXBV-LiveContainer.json -R "$PRIVATE_REPO" --clobber
+          gh release edit latest -R "$PRIVATE_REPO" --notes "Built from ${GITHUB_SHA::7} (run ${GITHUB_RUN_NUMBER})."
+          echo "::notice::DOAXBV-LiveContainer.ipa uploaded to the private repository's release 'latest'"
+
+      - name: Logs of a failed game build (private repository, release "logs")
+        if: env.MODE == 'ipa' && failure()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || exit 0
+          files=$(ls build/*.log build/src/upstream/private/setup-*/*.log build/src/upstream/private/setup-*/build-receipt.json 2>/dev/null || true)
+          [ -n "$files" ] || exit 0
+          tar -czf build-logs.tar.gz $files
+          gh release view logs -R "$PRIVATE_REPO" >/dev/null 2>&1 ||
+            gh release create logs -R "$PRIVATE_REPO" --title "build logs" --notes "Logs of the last failed build."
+          gh release upload logs build-logs.tar.gz -R "$PRIVATE_REPO" --clobber
+          echo "::notice::The build logs are in the private repository's release 'logs'"
+
+      - name: Clean up
+        if: always()
+        run: rm -rf default.xbe icon.png out build/ios build/mac build/src/upstream build-logs.tar.gz

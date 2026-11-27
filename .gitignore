@@ -1,0 +1,10 @@
+/build/
+/out/
+/default.xbe
+/icon.png
+*.ipa
+*.iso
+*.xiso
+*.xbe
+.DS_Store
+__pycache__/
