@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Host test of the port's first-start code (port/ios/disc_setup.c, settings.c,
-# xiso_wrapper.c) with SDL's offscreen video driver: a made-up "disc" with its
+# xiso_wrapper.c) with SDL's dummy video driver: a made-up "disc" with its
 # own default.xbe stands in for the game, so no game file is involved.
 #
 #   tools/test_host.sh SDL3_PREFIX XISO_SOURCE_DIR
@@ -54,7 +54,7 @@ $CC -O1 -std=gnu11 -Wall -Werror -DDOAXBV_XBE_SHA256="\"$GOOD\"" -I"$SDL/include
     port/ios/disc_setup.c port/ios/settings.c "$T/xiso.o" -L"$SDL/lib" -lSDL3 -Wl,-rpath,"$SDL/lib" -o "$T/test"
 command -v timeout >/dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@" || { s=$?; [ "$s" = 142 ] && return 124; return "$s"; }; }
 run() { # seconds base documents
-    SDL_VIDEO_DRIVER=offscreen SDL_RENDER_DRIVER=software timeout "$1" "$T/test" "$2" "$3" >"$T/out.log" 2>&1
+    SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software timeout "$1" "$T/test" "$2" "$3" >"$T/out.log" 2>&1
 }
 waits() { # the screen keeps waiting: timeout's exit status
     local status=0

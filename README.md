@@ -131,7 +131,7 @@ iOS는 백그라운드에서 GPU 작업을 막아요. 앱이 백그라운드로 
 | `tools/build_ios.sh` | 전체 빌드 (단계는 파일 머리말) |
 | `tools/patch_sdl_ios.py` | iOS SDL3: 모든 창을 고해상도(네이티브 픽셀)로. 업스트림 presenter가 데스크톱용으로 `HIGH_PIXEL_DENSITY` 없이 창을 만들어서, 그대로면 Metal 화면이 포인트 해상도(1/3)가 돼요 |
 | `tools/package.py` | iOS SDL3·포트 라이브러리 넣기, Info.plist(SDL 씬 델리게이트, 가로 화면, 파일 공유, 게임패드), 아이콘, 라이선스, ad-hoc 서명, IPA 검사 |
-| `tools/test_host.sh` | 첫 실행 코드(이미지 풀기·검사·설정)를 Mac/Linux에서 SDL offscreen으로 시험해요 (빌드마다 실행) |
+| `tools/test_host.sh` | 첫 실행 코드(이미지 풀기·검사·설정)를 Mac/Linux에서 SDL dummy으로 시험해요 (빌드마다 실행) |
 
 ## 아직 모르는 것
 

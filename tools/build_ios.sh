@@ -144,7 +144,7 @@ done
     -Wl,-rpath,@loader_path -o "$P/libDOAXBVPort.dylib"
 nm -gUj "$P/libDOAXBVPort.dylib" | grep -qx _doaxbv_port_main || fail "the port library does not export doaxbv_port_main"
 echo "built $P/libDOAXBVPort.dylib"
-# The same first-start code on the Mac with SDL's offscreen driver.
+# The same first-start code on the Mac with SDL's dummy driver.
 CC=clang tools/test_host.sh "$DEPS/sdl3-macos" "$SRC/xiso"
 
 # ---- 4. the runner (macOS arm64)
