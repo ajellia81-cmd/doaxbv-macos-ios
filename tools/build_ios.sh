@@ -84,8 +84,11 @@ if [ "$(git -C "$SRC/sdl" rev-parse HEAD 2>/dev/null || true)" != "$SDL_COMMIT" 
 fi
 if [ -z "$CHECK" ]; then
     fetch_commit "$UPSTREAM_URL" "$UPSTREAM_COMMIT" "$SRC/upstream"
-    git -C "$SRC/upstream" submodule update --init --recursive -q
-    git -C "$SRC/upstream" submodule status --recursive
+    # Only what the game build uses: the lifter (required) and SMAA (optional
+    # shader). third_party/recomp-net is not public and, like rbengine, only
+    # upstream's docs and netplay tests use it.
+    git -C "$SRC/upstream" submodule update --init --recursive -q -- tools/xboxrecomp third_party/smaa
+    git -C "$SRC/upstream" submodule status -- tools/xboxrecomp third_party/smaa
 fi
 
 # ---- 2. SDL3 for macOS and for iOS
