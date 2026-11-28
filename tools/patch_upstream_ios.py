@@ -77,6 +77,64 @@ inline uint32_t mainHeight(const RecompD3dPresenter *p) {"""),
     const uint32_t main_w = ios_wide ? static_cast<uint32_t>(main_h * ios_port_aspect() + 0.5f)
         : (scale == 1.0f) ? config->width
         : (widescreen ? (main_h * 16u + 8u) / 9u : (main_h * 4u + 1u) / 3u);"""),
+    ("""SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,""",
+     """// """ + MARK + """: the middle 16:9 of the back buffer stretched over a
+// texture the size of the back buffer, for the game's 2D task, whose panels
+// are drawn there (tools/upstream/ios_ui.c). Its normalised coordinates then
+// address the screen as the 2D sees it.
+SDL_GPUTexture *iosPortCentreCopy(RecompD3dPresenter *presenter, bool minify)
+{
+    static SDL_GPUDevice *owner = nullptr;
+    static SDL_GPUTexture *texture = nullptr;
+    static uint32_t texture_w = 0u, texture_h = 0u, levels = 1u;
+    const uint32_t w = mainWidth(presenter), h = mainHeight(presenter);
+    const uint32_t centre_w = (h * 16u + 8u) / 9u;
+    if (!presenter->widescreen || ios_port_aspect() <= 0.0f || centre_w >= w || !presenter->backbuffer_resolve) {
+        return nullptr;
+    }
+    if (owner != presenter->device || texture_w != w || texture_h != h || texture == nullptr) {
+        if (texture != nullptr && owner == presenter->device) SDL_ReleaseGPUTexture(owner, texture);
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.width = w;
+        info.height = h;
+        info.layer_count_or_depth = 1;
+        levels = 1u;
+        if (presenter->scale != 1.0f) for (uint32_t size = std::max(w, h); size > 1u; size >>= 1u) ++levels;
+        info.num_levels = levels;
+        texture = SDL_CreateGPUTexture(presenter->device, &info);
+        owner = presenter->device;
+        texture_w = w;
+        texture_h = h;
+        if (texture == nullptr) return nullptr;
+    }
+    ensureBackbufferResolved(presenter);
+    SDL_GPUCommandBuffer *cmdbuf = getCommandBuffer(presenter);
+    SDL_GPUBlitInfo blit{};
+    blit.source.texture = presenter->backbuffer_resolve;
+    blit.source.x = (w - centre_w) / 2u;
+    blit.source.w = centre_w;
+    blit.source.h = h;
+    blit.destination.texture = texture;
+    blit.destination.w = w;
+    blit.destination.h = h;
+    blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    blit.filter = SDL_GPU_FILTER_LINEAR;
+    SDL_BlitGPUTexture(cmdbuf, &blit);
+    if (minify && levels > 1u) SDL_GenerateMipmapsForGPUTexture(cmdbuf, texture);
+    return texture;
+}
+
+SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,"""),
+    ("""        if (!presenter->backbuffer_copy) return presenter->dummy_texture;
+        /* Only a draw into a smaller offscreen target minifies.""",
+     """        if (draw.ios_center_screen_read) {
+            if (SDL_GPUTexture *centre = iosPortCentreCopy(presenter, minify_backbuffer)) return centre;
+        }
+        if (!presenter->backbuffer_copy) return presenter->dummy_texture;
+        /* Only a draw into a smaller offscreen target minifies."""),
 ])
 
 patch("runner.cpp", [
@@ -132,6 +190,12 @@ patch("d3d_draw_adapter.c", [
 """, """    for (uint32_t i = 0; i < 3u; ++i) if (!isfinite(vs[i]) || !isfinite(vo[i])) return false;
     ios_port_center_program(device, vs, vo, scale[0], offset[0]); /* """ + MARK + """ */
 """),
+    ("""            else draw->texture_is_backbuffer = true;
+""", """            else {
+                draw->texture_is_backbuffer = true;
+                draw->ios_center_screen_read = ios_port_centre_screen_read(); /* """ + MARK + """ */
+            }
+"""),
     ("""    uint32_t device = 0u, fvf = 0u;
     const char *decline = NULL;
 """, """    uint32_t device = 0u, fvf = 0u;
@@ -156,6 +220,17 @@ patch("d3d_draw_adapter.c", [
     free(line_indices);
     free(ios_ui_vertices);
     if (device != 0u) capture_up(device, fvf, stride, vertices, count, decline);"""),
+])
+
+patch("d3d_presenter.h", [
+    ("""    /* Storage aliases the guest front buffer: the last presented frame. */
+    bool texture_is_frontbuffer;
+""", """    /* Storage aliases the guest front buffer: the last presented frame. */
+    bool texture_is_frontbuffer;
+    /* """ + MARK + """: the game's 2D task reads the back buffer, so the
+       presenter gives it the middle 16:9 (tools/upstream/ios_ui.c). */
+    bool ios_center_screen_read;
+"""),
 ])
 
 patch("cri_service_adapter.c", [

@@ -8,10 +8,11 @@
  *    a backdrop or a fade, keeps the full width);
  *  - its 3D on the back buffer (menu item previews): fixed-function draws
  *    through their transform's x column, vertex programs through vs/vo;
- *  - its reads of part of the screen into an offscreen copy (the frosted
- *    glass behind a panel), so the copy holds what is behind the moved panel;
- *  - a back-buffer quad whose texture coordinates follow its screen position
- *    gets them moved with it.
+ *  - its reads of the back buffer (the frosted glass behind a panel, a
+ *    blurred backdrop): the presenter hands it the middle 16:9 stretched to
+ *    the whole texture, so any copy of the screen it makes, through any
+ *    texture set or chain of offscreen targets, matches where its panels are
+ *    drawn (a backdrop drawn full width from such a copy shows the middle).
  * Movie frames (the texture the CRI decoder wrote) are pulled in whichever
  * task draws them, full width or not. RECOMP_IOS_HUD=stretch turns all of it
  * off; RECOMP_IOS_HUD_TRACE=1 logs each distinct kind of draw met and what
@@ -53,7 +54,8 @@ static bool ios_port_on_backbuffer(uint32_t device)
 
 /* RECOMP_IOS_HUD_TRACE: one line per distinct kind of draw. */
 static void ios_port_trace(const char *path, uint32_t task, bool backbuffer, uint32_t fvf, uint32_t count,
-    float x0, float x1, float u0, float u1, const RecompD3dPresenterDrawCommand *draw, const char *decision)
+    float x0, float x1, float y0, float y1, float u0, float u1, const RecompD3dPresenterDrawCommand *draw,
+    const char *decision)
 {
     static int on = -1;
     static uint32_t seen[8192];
@@ -69,7 +71,7 @@ static void ios_port_trace(const char *path, uint32_t task, bool backbuffer, uin
     for (const char *p = path; *p; ++p) IOS_MIX(*p);
     for (const char *p = decision; *p; ++p) IOS_MIX(*p);
     IOS_MIX(task); IOS_MIX(backbuffer); IOS_MIX(fvf);
-    IOS_MIX((int)(x0 / 16.0f)); IOS_MIX((int)(x1 / 16.0f));
+    IOS_MIX((int)(x0 / 16.0f)); IOS_MIX((int)(x1 / 16.0f)); IOS_MIX((int)(y0 / 16.0f)); IOS_MIX((int)(y1 / 16.0f));
     IOS_MIX(t ? t->width : 0u); IOS_MIX(t ? t->height : 0u); IOS_MIX(t ? t->linear : 0u);
     IOS_MIX(draw ? draw->texture_is_backbuffer * 2 + draw->texture_is_frontbuffer : 0);
 #undef IOS_MIX
@@ -80,8 +82,9 @@ static void ios_port_trace(const char *path, uint32_t task, bool backbuffer, uin
     }
     ++lines;
     fprintf(stderr,
-        "recomp ios hud: %s task=%08x rt=%s fvf=%03x n=%u x=%.1f..%.1f u=%.3f..%.3f tex=%s%s%ux%u%s -> %s\n",
-        path, task, backbuffer ? "back" : "offscreen", fvf, count, x0, x1, u0, u1,
+        "recomp ios hud: %s task=%08x rt=%s:%ux%u fvf=%03x n=%u x=%.1f..%.1f y=%.1f..%.1f u=%.3f..%.3f tex=%s%s%ux%u%s -> %s\n",
+        path, task, backbuffer ? "back" : "offscreen", draw ? draw->target.color.width : 0u,
+        draw ? draw->target.color.height : 0u, fvf, count, x0, x1, y0, y1, u0, u1,
         draw && draw->texture_is_backbuffer ? "backbuffer:" : draw && draw->texture_is_frontbuffer ? "frontbuffer:" : "",
         t ? "" : "none", t ? t->width : 0u, t ? t->height : 0u, t && t->linear ? " linear" : "", decision);
 }
@@ -109,7 +112,11 @@ static bool ios_port_is_movie(const void *texture)
 }
 
 /* Screen-space (XYZRHW) quads and lines. Returns a moved copy of the
-   vertices, or NULL to draw them as they are. */
+   vertices, or NULL to draw them as they are. Texture coordinates are never
+   touched: what the 2D task reads of the back buffer is the middle 16:9
+   stretched to the whole texture (ios_port_centre_screen_read, done by the
+   presenter), so every copy of the screen it makes lines up with its moved
+   panels in whatever texture set or chain of offscreen targets it uses. */
 static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes, uint32_t count,
     uint32_t stride, uint32_t fvf, const RecompD3dPresenterDrawCommand *draw)
 {
@@ -120,117 +127,58 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
     const bool ui = task == IOS_PORT_UI_TASK;
     const bool back = ios_port_on_backbuffer(device);
     const bool movie = ios_port_is_movie(draw->has_texture ? draw->texture_bytes : NULL);
-    const bool reads_screen = draw->has_texture && (draw->texture_is_backbuffer || draw->texture_is_frontbuffer);
 
-    float low = INFINITY, high = -INFINITY;
+    float low = INFINITY, high = -INFINITY, top = INFINITY, bottom = -INFINITY;
     for (uint32_t i = 0u; i < count; ++i) {
-        float x;
+        float x, y;
         memcpy(&x, vertex_bytes + i * stride, sizeof x);
+        memcpy(&y, vertex_bytes + i * stride + 4u, sizeof y);
         low = fminf(low, x);
         high = fmaxf(high, x);
+        top = fminf(top, y);
+        bottom = fmaxf(bottom, y);
     }
     const uint32_t texture_sets = (fvf >> 8) & 0xFu;
     const uint32_t uv = 16u + ((fvf & 0x40u) ? 4u : 0u) + ((fvf & 0x80u) ? 4u : 0u);
-    const bool has_uv = texture_sets > 0u && uv + 8u <= stride;
-    float ulow = 0.0f, uhigh = 0.0f, u_at_low = 0.0f, u_at_high = 0.0f;
-    if (has_uv) {
+    float ulow = 0.0f, uhigh = 0.0f;
+    if (texture_sets > 0u && uv + 8u <= stride) {
         ulow = INFINITY;
         uhigh = -INFINITY;
         for (uint32_t i = 0u; i < count; ++i) {
-            float x, u;
-            memcpy(&x, vertex_bytes + i * stride, sizeof x);
+            float u;
             memcpy(&u, vertex_bytes + i * stride + uv, sizeof u);
             ulow = fminf(ulow, u);
             uhigh = fmaxf(uhigh, u);
-            if (x == low) u_at_low = u;
-            if (x == high) u_at_high = u;
         }
     }
 
     const char *decision;
-    bool move_x = false, move_u_by_screen = false, move_u_by_x = false;
-    bool follow[4] = {false, false, false, false};
-    float follow_slope[4] = {0.0f, 0.0f, 0.0f, 0.0f}, follow_intercept[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    if (!back) {
-        /* The 2D task copying part of the screen into a texture of its own
-           (the frosted glass behind a panel): read where the panel now is. */
-        const float unit = draw->texture.linear ? (float)draw->texture.width : 1.0f;
-        if (!ui || !reads_screen || !has_uv) decision = "keep (offscreen)";
-        else if (ulow <= unit * 0.01f && uhigh >= unit * 0.99f) decision = "keep (whole-screen read)";
-        else { decision = "screen read pulled in"; move_u_by_screen = true; }
-    } else if (!ui && !movie) {
-        decision = "keep (not the 2D task)";
-    } else if (!movie && low <= 1.0f && high >= W - 1.0f) {
-        decision = "keep (full width)";
-    } else if (low < -W || high > W * 2.0f) {
-        decision = "keep (not the 720-wide screen)";
-    } else {
-        move_x = true;
-        decision = movie ? "movie pulled in" : "pulled in";
-        if (!movie && has_uv && high - low > 1.0f) {
-            /* u = a * x + b, b about 0: that texture coordinate set shows a
-               copy of the screen (the frosted glass of a panel samples the
-               screen copy in its second or third set). */
-            for (uint32_t set = 0u; set < texture_sets && set < 4u; ++set) {
-                const uint32_t at = uv + set * 8u;
-                if (at + 4u > stride) break;
-                float ua = 0.0f, ub = 0.0f;
-                for (uint32_t i = 0u; i < count; ++i) {
-                    float x, u;
-                    memcpy(&x, vertex_bytes + i * stride, sizeof x);
-                    memcpy(&u, vertex_bytes + i * stride + at, sizeof u);
-                    if (x == low) ua = u;
-                    if (x == high) ub = u;
-                }
-                const float a = (ub - ua) / (high - low);
-                const float b = ua - a * low;
-                const float unit = a * W;
-                bool mapped = isfinite(a) && a > 0.0f && (fabsf(unit - 1.0f) <= 0.05f || unit >= 128.0f) &&
-                              fabsf(b) <= unit * 0.02f;
-                for (uint32_t i = 0u; mapped && i < count; ++i) {
-                    float x, u;
-                    memcpy(&x, vertex_bytes + i * stride, sizeof x);
-                    memcpy(&u, vertex_bytes + i * stride + at, sizeof u);
-                    mapped = fabsf(u - (a * x + b)) <= unit * 0.01f;
-                }
-                if (mapped) {
-                    follow[set] = true;
-                    follow_slope[set] = a;
-                    follow_intercept[set] = b;
-                    move_u_by_x = true;
-                }
-            }
-            if (move_u_by_x) decision = follow[0] ? "pulled in, screen texture follows" : "pulled in, screen copy in a later set follows";
-        }
-    }
-    ios_port_trace("quad", task, back, fvf, count, low, high, ulow, uhigh, draw, decision);
-    if (!move_x && !move_u_by_screen) return NULL;
+    bool move_x = false;
+    if (!back) decision = ui && draw->ios_center_screen_read ? "keep (offscreen, reads the middle 16:9)" : "keep (offscreen)";
+    else if (!ui && !movie) decision = "keep (not the 2D task)";
+    else if (!movie && low <= 1.0f && high >= W - 1.0f) decision = "keep (full width)";
+    else if (low < -W || high > W * 2.0f) decision = "keep (not the 720-wide screen)";
+    else { move_x = true; decision = movie ? "movie pulled in" : "pulled in"; }
+    ios_port_trace("quad", task, back, fvf, count, low, high, top, bottom, ulow, uhigh, draw, decision);
+    if (!move_x) return NULL;
 
     uint8_t *copy = malloc((size_t)count * stride);
     if (copy == NULL) return NULL;
     memcpy(copy, vertex_bytes, (size_t)count * stride);
-    const float unit = draw->texture.linear ? (float)draw->texture.width : 1.0f;
     for (uint32_t i = 0u; i < count; ++i) {
-        uint8_t *v = copy + i * stride;
-        if (move_x) {
-            float x;
-            memcpy(&x, v, sizeof x);
-            x = W * 0.5f + (x - W * 0.5f) * squeeze;
-            memcpy(v, &x, sizeof x);
-            for (uint32_t set = 0u; move_u_by_x && set < 4u; ++set) {
-                if (!follow[set]) continue;
-                const float u = follow_slope[set] * x + follow_intercept[set];
-                memcpy(v + uv + set * 8u, &u, sizeof u);
-            }
-        }
-        if (move_u_by_screen) {
-            float u;
-            memcpy(&u, v + uv, sizeof u);
-            u = unit * 0.5f + (u - unit * 0.5f) * squeeze;
-            memcpy(v + uv, &u, sizeof u);
-        }
+        float x;
+        memcpy(&x, copy + i * stride, sizeof x);
+        x = W * 0.5f + (x - W * 0.5f) * squeeze;
+        memcpy(copy + i * stride, &x, sizeof x);
     }
     return copy;
+}
+
+/* The 2D task reading the back buffer (attach_backbuffer_texture): the
+   presenter gives it the middle 16:9, where its panels are. */
+static bool ios_port_centre_screen_read(void)
+{
+    return ios_port_ui_squeeze() > 0.0f && ios_port_task_function() == IOS_PORT_UI_TASK;
 }
 
 /* Fixed-function 3D: the presenter draws over the whole target, so the x of
@@ -242,7 +190,7 @@ static void ios_port_center_transform(uint32_t device, RecompD3dPresenterDrawCom
     const uint32_t task = ios_port_task_function();
     const bool back = ios_port_on_backbuffer(device);
     const bool pull = task == IOS_PORT_UI_TASK && back;
-    ios_port_trace("3d", task, back, draw->fvf, draw->vertex_count, 0.0f, 0.0f, 0.0f, 0.0f, draw,
+    ios_port_trace("3d", task, back, draw->fvf, draw->vertex_count, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, draw,
         pull ? "pulled in" : task == IOS_PORT_UI_TASK ? "keep (offscreen)" : "keep (not the 2D task)");
     if (!pull) return;
     for (uint32_t r = 0u; r < 4u; ++r) {
@@ -259,7 +207,8 @@ static void ios_port_center_program(uint32_t device, float *vs, float *vo, float
     const uint32_t task = ios_port_task_function();
     const bool back = ios_port_on_backbuffer(device);
     const bool pull = task == IOS_PORT_UI_TASK && back;
-    ios_port_trace("program", task, back, 0u, 0u, vo[0] - fabsf(vs[0]), vo[0] + fabsf(vs[0]), 0.0f, 0.0f, NULL,
+    ios_port_trace("program", task, back, 0u, 0u, vo[0] - fabsf(vs[0]), vo[0] + fabsf(vs[0]),
+        vo[1] - fabsf(vs[1]), vo[1] + fabsf(vs[1]), 0.0f, 0.0f, NULL,
         pull ? "pulled in" : "keep");
     if (!pull) return;
     const float center = IOS_PORT_SCREEN_W * 0.5f * scale + offset;
