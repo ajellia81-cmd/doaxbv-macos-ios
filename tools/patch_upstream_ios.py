@@ -120,7 +120,9 @@ patch("runner.cpp", [
 # flare, a marker over a character) already sit where the wider camera put
 # them and are left alone. Movie frames (the quads whose texture is what the
 # CRI decoder wrote) are pulled in too, full width or not, whichever task
-# draws them. RECOMP_IOS_HUD=stretch turns this off.
+# draws them. The 3D the 2D task draws into menus (vertex programs) is pulled
+# in through its screen mapping; quads sampling a copy of the screen get their
+# texture coordinates moved with them. RECOMP_IOS_HUD=stretch turns this off.
 UI_HELPER = f"""
 /* {MARK}: the 2D task's screen-space draws pulled into the middle 16:9. */
 static float ios_port_ui_squeeze(void)
@@ -193,21 +195,78 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
     uint8_t *copy = malloc((size_t)count * stride);
     if (copy == NULL) return NULL;
     memcpy(copy, vertex_bytes, (size_t)count * stride);
+    /* A quad that samples a copy of the screen (the menus' frosted glass, a
+       blur over the scene) has texture coordinates that follow its screen
+       position, u = a * x + b with b about 0. Pulled in without them it shows
+       the wrong part of the screen, so they follow the new position. Other
+       quads keep their texture coordinates. */
+    const uint32_t texture_sets = (fvf >> 8) & 0xFu;
+    const uint32_t uv = 16u + ((fvf & 0x40u) ? 4u : 0u) + ((fvf & 0x80u) ? 4u : 0u);
+    bool screen_mapped = false;
+    float slope = 0.0f, intercept = 0.0f;
+    if (!movie && texture_sets > 0u && uv + 8u <= stride && high - low > 1.0f) {{
+        float x0 = 0.0f, u0 = 0.0f, x1 = 0.0f, u1 = 0.0f;
+        for (uint32_t i = 0u; i < count; ++i) {{
+            float x, u;
+            memcpy(&x, vertex_bytes + i * stride, sizeof x);
+            memcpy(&u, vertex_bytes + i * stride + uv, sizeof u);
+            if (x == low) {{ x0 = x; u0 = u; }}
+            if (x == high) {{ x1 = x; u1 = u; }}
+        }}
+        slope = (u1 - u0) / (x1 - x0);
+        intercept = u0 - slope * x0;
+        const float unit = slope * width; /* the texture's width in its u units */
+        /* The whole screen spans the texture: u in 0..1, or texels of a
+           screen-sized copy (a 256-wide blur source or more), never a small
+           sprite that happens to start at the screen's left edge. */
+        screen_mapped = isfinite(slope) && slope > 0.0f && (fabsf(unit - 1.0f) <= 0.05f || unit >= 128.0f) &&
+            fabsf(intercept) <= unit * 0.02f;
+        for (uint32_t i = 0u; screen_mapped && i < count; ++i) {{
+            float x, u;
+            memcpy(&x, vertex_bytes + i * stride, sizeof x);
+            memcpy(&u, vertex_bytes + i * stride + uv, sizeof u);
+            screen_mapped = fabsf(u - (slope * x + intercept)) <= unit * 0.01f;
+        }}
+    }}
     for (uint32_t i = 0u; i < count; ++i) {{
         float x;
         memcpy(&x, copy + i * stride, sizeof x);
         x = width * 0.5f + (x - width * 0.5f) * squeeze;
         memcpy(copy + i * stride, &x, sizeof x);
+        if (screen_mapped) {{
+            const float u = slope * x + intercept;
+            memcpy(copy + i * stride + uv, &u, sizeof u);
+        }}
     }}
     return copy;
+}}
+
+/* The 3D the 2D task draws into the menus (an item, a swimsuit) comes through
+   a vertex program whose screen mapping is vs * position + vo: pulled into
+   the middle 16:9 like the quads around it. */
+static void ios_port_center_program(uint32_t device, float *vs, float *vo, float scale, float offset)
+{{
+    const float squeeze = ios_port_ui_squeeze();
+    if (squeeze <= 0.0f) return;
+    if (*recomp_memory_u32(device + D3D_CURRENT_RENDER_TARGET_OFFSET) !=
+        *recomp_memory_u32(device + D3D_BACK_BUFFER_OFFSET)) return;
+    const uint32_t task = *recomp_memory_u32(0x005F2E5Cu);
+    if (task >= 17u || *recomp_memory_u32(0x005F2C38u + task * 0x20u + 0x0Cu) != 0x0008A970u) return;
+    const float center = 320.0f * scale + offset;
+    vs[0] *= squeeze;
+    vo[0] = center + (vo[0] - center) * squeeze;
 }}
 
 """
 
 patch("d3d_draw_adapter.c", [
-    ("""static void recomp_d3d_draw_vertices_up_adapter(void)
-{""", UI_HELPER + """static void recomp_d3d_draw_vertices_up_adapter(void)
+    ("""static bool compose_world_view_projection(uint32_t device, float result[16])
+{""", UI_HELPER + """static bool compose_world_view_projection(uint32_t device, float result[16])
 {"""),
+    ("""    for (uint32_t i = 0; i < 3u; ++i) if (!isfinite(vs[i]) || !isfinite(vo[i])) return false;
+""", """    for (uint32_t i = 0; i < 3u; ++i) if (!isfinite(vs[i]) || !isfinite(vo[i])) return false;
+    ios_port_center_program(device, vs, vo, scale[0], offset[0]); /* """ + MARK + """ */
+"""),
     ("""    uint32_t device = 0u, fvf = 0u;
     const char *decline = NULL;
 """, """    uint32_t device = 0u, fvf = 0u;
