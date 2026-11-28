@@ -84,8 +84,10 @@ jobs:
             exit 1
           fi
           ls -l default.xbe
-          gh release download xbe -R "$PRIVATE_REPO" --pattern icon.png --dir . 2>/dev/null \
-            && file icon.png | grep -q PNG && echo "icon: from the private repository" || rm -f icon.png
+          # The app icon: icon.png in that release, or assets/icon.png in that repository.
+          gh release download xbe -R "$PRIVATE_REPO" --pattern icon.png --dir . 2>/dev/null ||
+            gh api -H "Accept: application/vnd.github.raw" "repos/$PRIVATE_REPO/contents/assets/icon.png" >icon.png 2>/dev/null || true
+          if file icon.png 2>/dev/null | grep -q PNG; then echo "icon: from the private repository"; else rm -f icon.png; fi
 
       - name: Dependencies (cache)
         uses: actions/cache@v4

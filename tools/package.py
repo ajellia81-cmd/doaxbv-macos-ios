@@ -100,7 +100,7 @@ def main():
         info.pop(key, None)
     build = a.version.replace("-dirty", "")
     info.update(
-        CFBundleName="DOAXBV", CFBundleDisplayName="DOAXBV",
+        CFBundleName="Dead or Alive Xtreme", CFBundleDisplayName="Dead or Alive Xtreme",
         CFBundleShortVersionString="1.0", CFBundleVersion="1",
         DOAXBVPortVersion=a.version, DOAXBVCheckBuild=a.check,
         MinimumOSVersion=a.ios_min,

@@ -118,7 +118,9 @@ patch("runner.cpp", [
 # (+0xC: the task's function). A quad spanning the whole width (a backdrop, a
 # fade) keeps the full width. Screen-space draws of the 3D scene's tasks (a lens
 # flare, a marker over a character) already sit where the wider camera put
-# them and are left alone. RECOMP_IOS_HUD=stretch turns this off.
+# them and are left alone. Movie frames (the quads whose texture is what the
+# CRI decoder wrote) are pulled in too, full width or not, whichever task
+# draws them. RECOMP_IOS_HUD=stretch turns this off.
 UI_HELPER = f"""
 /* {MARK}: the 2D task's screen-space draws pulled into the middle 16:9. */
 static float ios_port_ui_squeeze(void)
@@ -139,15 +141,40 @@ static float ios_port_ui_squeeze(void)
     return squeeze;
 }}
 
+/* The frames the movie decoder wrote (cri_service_adapter.c), so a movie
+   quad keeps the movie's own proportions whichever task draws it. */
+static struct {{ const uint8_t *start, *end; }} ios_port_movie[4];
+static unsigned ios_port_movie_next;
+
+void recomp_ios_port_note_movie(const void *output, size_t bytes)
+{{
+    const uint8_t *start = output;
+    for (unsigned i = 0u; i < 4u; ++i)
+        if (ios_port_movie[i].start == start) {{ ios_port_movie[i].end = start + bytes; return; }}
+    ios_port_movie[ios_port_movie_next].start = start;
+    ios_port_movie[ios_port_movie_next].end = start + bytes;
+    ios_port_movie_next = (ios_port_movie_next + 1u) % 4u;
+}}
+
+static bool ios_port_is_movie(const void *texture)
+{{
+    const uint8_t *p = texture;
+    for (unsigned i = 0u; p != NULL && i < 4u; ++i)
+        if (ios_port_movie[i].start != NULL && p >= ios_port_movie[i].start && p < ios_port_movie[i].end) return true;
+    return false;
+}}
+
 static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes, uint32_t count,
-    uint32_t stride, uint32_t fvf)
+    uint32_t stride, uint32_t fvf, const void *texture)
 {{
     const float squeeze = ios_port_ui_squeeze();
     if (squeeze <= 0.0f || fvf == 0x42u || count == 0u || stride < 16u) return NULL;
     if (*recomp_memory_u32(device + D3D_CURRENT_RENDER_TARGET_OFFSET) !=
         *recomp_memory_u32(device + D3D_BACK_BUFFER_OFFSET)) return NULL;
+    const bool movie = ios_port_is_movie(texture);
     const uint32_t task = *recomp_memory_u32(0x005F2E5Cu);
-    if (task >= 17u || *recomp_memory_u32(0x005F2C38u + task * 0x20u + 0x0Cu) != 0x0008A970u) return NULL;
+    if (!movie && (task >= 17u || *recomp_memory_u32(0x005F2C38u + task * 0x20u + 0x0Cu) != 0x0008A970u))
+        return NULL;
     float low = INFINITY, high = -INFINITY;
     for (uint32_t i = 0u; i < count; ++i) {{
         float x;
@@ -156,7 +183,12 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
         high = fmaxf(high, x);
     }}
     const float width = 640.0f;
-    if (low <= 1.0f && high >= width - 1.0f) return NULL; /* a full-width backdrop or fade */
+    if (!movie && low <= 1.0f && high >= width - 1.0f) return NULL; /* a full-width backdrop or fade */
+    static bool movie_reported;
+    if (movie && !movie_reported) {{
+        movie_reported = true;
+        fprintf(stderr, "recomp ios: movie frames drawn in the middle 16:9\\n");
+    }}
     if (low < -width || high > width * 2.0f) return NULL;  /* not the 640-wide screen */
     uint8_t *copy = malloc((size_t)count * stride);
     if (copy == NULL) return NULL;
@@ -182,10 +214,17 @@ patch("d3d_draw_adapter.c", [
     const char *decline = NULL;
     uint8_t *ios_ui_vertices = NULL; /* """ + MARK + """ */
 """),
-    ("""    if (!lines && screen_masked(device, vertex_bytes, stride)) goto finished;
-""", """    if (!lines && screen_masked(device, vertex_bytes, stride)) goto finished;
-    ios_ui_vertices = ios_port_center_ui(device, vertex_bytes, count, stride, fvf);
-    if (ios_ui_vertices != NULL) vertex_bytes = ios_ui_vertices;
+    ("""    if (!attach_draw_state(device, &command.data.draw)) {
+        decline = "up-render-target";
+        goto finished;
+    }
+""", """    if (!attach_draw_state(device, &command.data.draw)) {
+        decline = "up-render-target";
+        goto finished;
+    }
+    ios_ui_vertices = ios_port_center_ui(device, vertex_bytes, count, stride, fvf,
+        command.data.draw.has_texture ? command.data.draw.texture_bytes : NULL);
+    if (ios_ui_vertices != NULL) command.data.draw.vertex_bytes = ios_ui_vertices;
 """),
     ("""finished:
     free(line_indices);
@@ -194,4 +233,20 @@ patch("d3d_draw_adapter.c", [
     free(line_indices);
     free(ios_ui_vertices);
     if (device != 0u) capture_up(device, fvf, stride, vertices, count, decline);"""),
+])
+
+patch("cri_service_adapter.c", [
+    ("""static void recomp_mwp_color_convert_adapter(void)
+{""", """void recomp_ios_port_note_movie(const void *output, size_t bytes); /* """ + MARK + """ */
+
+static void recomp_mwp_color_convert_adapter(void)
+{"""),
+    ("""            RECOMP_MOVIE_COLOR_TABLE_ENTRIES, output, (size_t)bytes, pitch)) {
+        recomp_stop(2, "cri-movie:invalid-color-conversion");
+    }
+""", """            RECOMP_MOVIE_COLOR_TABLE_ENTRIES, output, (size_t)bytes, pitch)) {
+        recomp_stop(2, "cri-movie:invalid-color-conversion");
+    }
+    recomp_ios_port_note_movie(output, (size_t)bytes);
+"""),
 ])
