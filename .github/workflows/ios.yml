@@ -91,7 +91,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/deps
-          key: ios-deps-${{ runner.os }}-${{ hashFiles('tools/pins.env', 'tools/patch_sdl_ios.py', 'tools/build_ios.sh') }}
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('tools/pins.env', 'tools/patch_sdl_ios.py', 'tools/sdl/*', 'tools/build_ios.sh') }}
 
       - name: Build
         env:

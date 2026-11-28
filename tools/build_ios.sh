@@ -11,11 +11,14 @@
 # Steps
 #   1. sources at the commits in tools/pins.env
 #   2. SDL3 twice from one source: for macOS (the runner links it) and for iOS
-#      (it replaces the macOS one in the app; port patch: tools/patch_sdl_ios.py)
+#      (it replaces the macOS one in the app; tools/patch_sdl_ios.py: native
+#      pixels and a rumble without the first-vibration stutter)
 #   3. the port library (port/ios) with the iOS SDK, extract-xiso linked in;
 #      tools/test_host.sh runs its first-start code on the Mac
 #   4. upstream's own macOS build (build_game.sh --imported) of the arm64
-#      runner from default.xbe; port/cmake adds only port/mac_entry.cpp.
+#      runner from default.xbe; port/cmake adds only port/mac_entry.cpp, and
+#      tools/patch_upstream_ios.py makes the widescreen picture the screen's
+#      aspect (two runtime sources; no generated code changes).
 #      Check mode builds port/check/stub_runner.cpp instead - no game code.
 #   5. a macOS .app around the runner
 #   6. macos-on-ios convert_app.py: iOS Mach-O tags, libSystem shim, bundle
@@ -89,11 +92,13 @@ if [ -z "$CHECK" ]; then
     # upstream's docs and netplay tests use it.
     git -C "$SRC/upstream" submodule update --init --recursive -q -- tools/xboxrecomp third_party/smaa
     git -C "$SRC/upstream" submodule status -- tools/xboxrecomp third_party/smaa
+    # The screen's aspect (Hor+): two small runtime changes, see the script.
+    python3 tools/patch_upstream_ios.py "$SRC/upstream"
 fi
 
 # ---- 2. SDL3 for macOS and for iOS
 step 2 "SDL3 $SDL_TAG for macOS and iOS"
-SDL_STAMP="$SDL_COMMIT-$(shasum -a 256 tools/patch_sdl_ios.py tools/pins.env | shasum -a 256 | cut -c1-16)"
+SDL_STAMP="$SDL_COMMIT-$(shasum -a 256 tools/patch_sdl_ios.py tools/sdl/* tools/pins.env | shasum -a 256 | cut -c1-16)"
 build_sdl() {
     local name=$1 source=$2; shift 2
     local prefix=$DEPS/sdl3-$name

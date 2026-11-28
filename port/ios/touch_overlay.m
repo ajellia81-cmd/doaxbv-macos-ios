@@ -411,43 +411,101 @@ void port_touch_install(const PortSettings *settings)
     [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) { attach_view(); }];
 }
 
-/* ---- background */
+/* ---- background
+ *
+ * From iOS's own notifications: inside LiveContainer SDL's app delegate never
+ * hears that the app left (Sega Rally 2's port found the same), so SDL's
+ * SDL_EVENT_DID_ENTER_BACKGROUND never came, and as LiveContainer keeps the
+ * process running the game played on, behind the home screen. SDL's events
+ * are still watched for an app that is not in LiveContainer.
+ *
+ * While away the game (the main thread) waits in the run loop, and its sound
+ * is paused: the runtime's audio thread would keep playing the game's
+ * looping sound buffers. */
 
-static volatile BOOL s_background;
+static volatile BOOL s_away;
+static BOOL s_holding;
+static SDL_AudioDeviceID s_paused[32];
+static int s_paused_count;
 
-static void hold_while_background(void)
+/* SDL numbers a logical playback device (n << 2) | 1 (SDL_audio.c's
+   AssignAudioDeviceInstanceId); the runtime's are among the first few. */
+static void pause_sound(bool pause)
 {
-    static BOOL holding;
-    if (holding) return;
-    holding = YES;
-    SDL_Log("[ios-port] in the background: the game waits");
+    if (pause) {
+        s_paused_count = 0;
+        for (Uint32 n = 1; n < 512 && s_paused_count < 32; ++n) {
+            const SDL_AudioDeviceID id = (n << 2) | 1u;
+            if (SDL_IsAudioDevicePhysical(id) || !SDL_IsAudioDevicePlayback(id)) continue;
+            if (SDL_GetAudioDeviceName(id) == NULL) continue; /* not open */
+            if (!SDL_AudioDevicePaused(id) && SDL_PauseAudioDevice(id)) s_paused[s_paused_count++] = id;
+        }
+        SDL_ClearError();
+    } else {
+        for (int i = 0; i < s_paused_count; ++i) SDL_ResumeAudioDevice(s_paused[i]);
+        s_paused_count = 0;
+    }
+}
+
+static void hold_while_away(void)
+{
+    if (s_holding || !s_away) return;
+    s_holding = YES;
+    pause_sound(true);
+    SDL_Log("[ios-port] the app left: the game waits (%d sound device(s) paused)", s_paused_count);
     [s_view releaseAll];
-    while (s_background) {
+    const CFAbsoluteTime since = CFAbsoluteTimeGetCurrent();
+    while (s_away) {
         @autoreleasepool {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
         }
     }
-    SDL_Log("[ios-port] back in the foreground");
-    holding = NO;
+    pause_sound(false);
+    SDL_Log("[ios-port] back after %.1f s: the game goes on", CFAbsoluteTimeGetCurrent() - since);
+    s_holding = NO;
+}
+
+static void leave(const char *why)
+{
+    if (s_away) return;
+    s_away = YES;
+    SDL_Log("[ios-port] %s", why);
+    /* Not inside the UIKit callback that told us: the block runs on the next
+       pass of the main run loop, which the game pumps every frame. */
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{ hold_while_away(); });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+static void come_back(void)
+{
+    s_away = NO;
 }
 
 static bool SDLCALL lifecycle_watch(void *userdata, SDL_Event *event)
 {
     (void)userdata;
-    if (event->type == SDL_EVENT_DID_ENTER_BACKGROUND && !s_background) {
-        s_background = YES;
-        /* Not inside the UIKit callback that sent this: iOS ends an app whose
-           didEnterBackground does not return. The block runs on the next pass
-           of the main run loop, which the game is pumping. */
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{ hold_while_background(); });
-        CFRunLoopWakeUp(CFRunLoopGetMain());
-    } else if (event->type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
-        s_background = NO;
-    }
+    if (event->type == SDL_EVENT_DID_ENTER_BACKGROUND) leave("SDL: background");
+    else if (event->type == SDL_EVENT_WILL_ENTER_FOREGROUND || event->type == SDL_EVENT_DID_ENTER_FOREGROUND) come_back();
     return true;
 }
 
 void port_lifecycle_install(void)
 {
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    /* Inactive too (Control Center, a call, the app switcher): the game
+       pauses as the other ports do; it goes on when the app is active again. */
+    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
+                usingBlock:^(NSNotification *note) { leave("the app is inactive"); }];
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
+                usingBlock:^(NSNotification *note) { leave("the app is in the background"); }];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil
+                usingBlock:^(NSNotification *note) { come_back(); }];
+    [nc addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil
+                usingBlock:^(NSNotification *note) {
+                    SDL_Log("[ios-port] thermal state %ld (0 nominal .. 3 critical)",
+                            (long)NSProcessInfo.processInfo.thermalState);
+                }];
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil
+                usingBlock:^(NSNotification *note) { SDL_Log("[ios-port] iOS memory warning"); }];
     SDL_AddEventWatch(lifecycle_watch, NULL);
 }

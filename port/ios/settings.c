@@ -18,12 +18,12 @@ static const char kDefaults[] =
     "# DOAXBV iOS 설정 / settings. 바꾼 뒤 앱을 다시 실행하세요 (restart the app after editing).\n"
     "# 줄 앞의 # 은 주석이에요. 지운 줄은 기본값으로 돌아가요.\n"
     "\n"
-    "# 3D 렌더 높이 (render height): 480 = 원본, 720, 960, 1080, 1440. 높을수록 무거워요.\n"
-    "resolution = 960\n"
+    "# 화면비: screen (기기 화면에 꽉, 3D는 옆으로 더 보여요), 16:9, 4:3\n"
+    "aspect = screen\n"
+    "# 렌더 높이: native (화면 픽셀과 1:1), 또는 480 (원본), 720, 960, 1080 ... 높을수록 무거워요\n"
+    "resolution = native\n"
     "# MSAA: 1 (끔), 2, 4, 8\n"
     "msaa = 1\n"
-    "# 16:9 화면 (0 = 원본 4:3)\n"
-    "widescreen = 1\n"
     "# 안개 (fog)\n"
     "fog = 1\n"
     "# 음량 0..100 (0이면 소리 장치를 열지 않아요)\n"
@@ -50,9 +50,12 @@ static const char kDefaults[] =
     "# 고급: 다른 런타임 변수 (advanced: any other runtime variable)\n"
     "# env.RECOMP_GAME_HZ = 60\n";
 
+typedef enum { ASPECT_SCREEN, ASPECT_16_9, ASPECT_4_3 } Aspect;
+
 typedef struct {
-    int resolution, msaa, volume;
-    bool widescreen, fog, silent_switch, shuffle, swimsuits, demo_cuts, free_camera;
+    int resolution, msaa, volume; /* resolution 0 = native */
+    Aspect aspect;
+    bool fog, silent_switch, shuffle, swimsuits, demo_cuts, free_camera;
     char title_idle[32];
 } Choices;
 
@@ -79,14 +82,65 @@ static int clamp_int(const char *v, int lo, int hi, int fallback)
     return (int)(n < lo ? lo : n > hi ? hi : n);
 }
 
+/* The first version wrote resolution = 960 and widescreen = 1 as defaults;
+   a file that still has them untouched gets this version's (the screen's
+   aspect, native pixels). An edited value stays. */
+static void migrate(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char text[16384];
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = '\0';
+    if (n == sizeof text - 1 || !strncmp(text, "aspect", 6) || strstr(text, "\naspect")) return;
+    static const char *old_lines[] = {
+        "# 3D 렌더 높이 (render height): 480 = 원본, 720, 960, 1080, 1440. 높을수록 무거워요.\n",
+        "# 16:9 화면 (0 = 원본 4:3)\n",
+        "widescreen = 1\n",
+    };
+    char out[20000];
+    size_t o = 0;
+    const char *p = text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        const size_t len = nl ? (size_t)(nl - p) + 1 : strlen(p);
+        bool drop = false;
+        for (size_t i = 0; i < sizeof old_lines / sizeof old_lines[0]; ++i)
+            if (len == strlen(old_lines[i]) && !strncmp(p, old_lines[i], len)) drop = true;
+        if (len == strlen("resolution = 960\n") && !strncmp(p, "resolution = 960\n", len)) {
+            o += (size_t)snprintf(out + o, sizeof out - o, "%s",
+                "# 화면비: screen (기기 화면에 꽉, 3D는 옆으로 더 보여요), 16:9, 4:3\n"
+                "aspect = screen\n"
+                "# 렌더 높이: native (화면 픽셀과 1:1), 또는 480 (원본), 720, 960, 1080 ... 높을수록 무거워요\n"
+                "resolution = native\n");
+            drop = true;
+        }
+        if (!drop && o + len < sizeof out) {
+            memcpy(out + o, p, len);
+            o += len;
+        }
+        p += len;
+    }
+    out[o < sizeof out ? o : sizeof out - 1] = '\0';
+    if (strncmp(out, "aspect", 6) && !strstr(out, "\naspect")) {
+        o += (size_t)snprintf(out + o, sizeof out - o, "%s", "\naspect = screen\n");
+    }
+    f = fopen(path, "w");
+    if (!f) return;
+    fwrite(out, 1, o, f);
+    fclose(f);
+    SDL_Log("[ios-port] settings.ini: moved to this version's defaults (aspect, native resolution)");
+}
+
 static void set_default(const char *name, const char *value)
 {
     if (!getenv(name)) setenv(name, value, 0);
 }
 
-void port_settings_load(const char *base, PortSettings *out)
+void port_settings_load(const char *base, int screen_w, int screen_h, PortSettings *out)
 {
-    Choices c = {960, 1, 100, true, true, false, false, false, false, false, "default"};
+    Choices c = {0, 1, 100, ASPECT_SCREEN, true, false, false, false, false, false, "default"};
     *out = (PortSettings){PORT_TOUCH_AUTO, 0.40f, 1.0f, true};
 
     char path[1024];
@@ -99,6 +153,7 @@ void port_settings_load(const char *base, PortSettings *out)
             fclose(f);
         }
     }
+    migrate(path);
     FILE *f = fopen(path, "r");
     char line[512];
     while (f && fgets(line, sizeof line, f)) {
@@ -114,13 +169,16 @@ void port_settings_load(const char *base, PortSettings *out)
         if (!strncmp(key, "env.", 4) && key[4]) {
             set_default(key + 4, value);
         } else if (!strcmp(key, "resolution")) {
-            c.resolution = clamp_int(value, 240, 2160, c.resolution);
+            c.resolution = !strcmp(value, "native") ? 0 : clamp_int(value, 240, 2880, c.resolution);
+        } else if (!strcmp(key, "aspect")) {
+            c.aspect = !strcmp(value, "16:9") ? ASPECT_16_9 : !strcmp(value, "4:3") ? ASPECT_4_3 : ASPECT_SCREEN;
         } else if (!strcmp(key, "msaa")) {
             c.msaa = clamp_int(value, 1, 8, c.msaa);
         } else if (!strcmp(key, "volume")) {
             c.volume = clamp_int(value, 0, 100, c.volume);
         } else if (!strcmp(key, "widescreen")) {
-            c.widescreen = truthy(value);
+            /* The first version's key: 0 was 4:3. */
+            if (!truthy(value)) c.aspect = ASPECT_4_3;
         } else if (!strcmp(key, "fog")) {
             c.fog = truthy(value);
         } else if (!strcmp(key, "ignore_silent_switch")) {
@@ -151,13 +209,34 @@ void port_settings_load(const char *base, PortSettings *out)
     }
     if (f) fclose(f);
 
-    /* As tools/run_game.py saved_launcher_settings(). */
+    /* The picture: its aspect from the screen (an iPhone 18 Pro Max is
+       2868 x 1320, 2.17:1), its height from the screen's pixels. */
+    const int longer = screen_w > screen_h ? screen_w : screen_h;
+    const int shorter = screen_w > screen_h ? screen_h : screen_w;
+    const double screen_ratio = shorter > 0 ? (double)longer / shorter : 16.0 / 9.0;
+    double picture = c.aspect == ASPECT_4_3 ? 4.0 / 3.0 : 16.0 / 9.0;
+    if (c.aspect == ASPECT_SCREEN) {
+        if (screen_ratio > 16.0 / 9.0 + 0.01) picture = screen_ratio;
+        else if (screen_ratio < 1.6) picture = 4.0 / 3.0; /* an iPad */
+    }
+    const bool widescreen = picture > 1.4;
     char value[64];
-    snprintf(value, sizeof value, "%.4f", c.resolution / 480.0);
+    if (widescreen && picture > 16.0 / 9.0 + 0.01) {
+        snprintf(value, sizeof value, "%.5f", picture);
+        set_default("RECOMP_D3D_ASPECT", value);
+    }
+    int height = c.resolution;
+    if (height == 0) {
+        /* Rows shown 1:1 on the screen: its short side, or less when the
+           picture is wider than the screen (pillarbox vs letterbox). */
+        height = shorter > 0 ? (picture <= screen_ratio ? shorter : (int)(longer / picture + 0.5)) : 960;
+    }
+    if (height < 480) height = 480;
+    snprintf(value, sizeof value, "%.4f", height / 480.0);
     set_default("RECOMP_D3D_SCALE", value);
     snprintf(value, sizeof value, "%d", c.msaa);
     set_default("RECOMP_D3D_MSAA", value);
-    set_default("RECOMP_D3D_WIDESCREEN", c.widescreen ? "1" : "0");
+    set_default("RECOMP_D3D_WIDESCREEN", widescreen ? "1" : "0");
     set_default("RECOMP_D3D_FOG", c.fog ? "1" : "0");
     snprintf(value, sizeof value, "%.4f", c.volume / 100.0);
     set_default("RECOMP_AUDIO_GAIN", value);
@@ -177,6 +256,6 @@ void port_settings_load(const char *base, PortSettings *out)
     /* SDL's iOS audio session: SoloAmbient follows the silent switch, Playback ignores it. */
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, c.silent_switch ? "playback" : "soloambient");
 
-    SDL_Log("[ios-port] settings: height=%d msaa=%d widescreen=%d fog=%d volume=%d touch=%d",
-            c.resolution, c.msaa, c.widescreen, c.fog, c.volume, (int)out->touch);
+    SDL_Log("[ios-port] settings: screen %dx%d, picture %.4f:1 at %d lines (scale %s), msaa=%d fog=%d volume=%d touch=%d",
+            longer, shorter, picture, height, getenv("RECOMP_D3D_SCALE"), c.msaa, c.fog, c.volume, (int)out->touch);
 }

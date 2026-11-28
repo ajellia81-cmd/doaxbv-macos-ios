@@ -41,9 +41,10 @@ int main(int argc, char **argv)
     (void)argc;
     PortSettings s;
     char xbe[1024];
-    port_settings_load(argv[1], &s);
-    printf("env RECOMP_D3D_SCALE=%s RECOMP_D3D_MSAA=%s RECOMP_AUDIO_GAIN=%s touch=%d\n", getenv("RECOMP_D3D_SCALE"),
-           getenv("RECOMP_D3D_MSAA"), getenv("RECOMP_AUDIO_GAIN"), (int)s.touch);
+    port_settings_load(argv[1], 1320, 2868, &s);
+    printf("env RECOMP_D3D_SCALE=%s RECOMP_D3D_MSAA=%s RECOMP_AUDIO_GAIN=%s touch=%d aspect=%s wide=%s\n",
+           getenv("RECOMP_D3D_SCALE"), getenv("RECOMP_D3D_MSAA"), getenv("RECOMP_AUDIO_GAIN"), (int)s.touch,
+           getenv("RECOMP_D3D_ASPECT") ? getenv("RECOMP_D3D_ASPECT") : "-", getenv("RECOMP_D3D_WIDESCREEN"));
     const bool ok = port_disc_prepare(argv[1], argv[2], &s, xbe, sizeof xbe);
     printf("prepare=%d xbe=%s\n", ok, xbe);
     return ok ? 0 : 1;
@@ -66,7 +67,8 @@ waits() { # the screen keeps waiting: timeout's exit status
 D=$T/one; mkdir -p "$D/DOAXBV"; cp "$T/good.iso" "$D/game.ISO"
 check run 30 "$D/DOAXBV" "$D"
 check grep -q "prepare=1 xbe=$D/DOAXBV/disc/default.xbe" "$T/out.log"
-check grep -q "RECOMP_D3D_SCALE=2.0000 RECOMP_D3D_MSAA=1 RECOMP_AUDIO_GAIN=1.0000 touch=0" "$T/out.log"
+# An iPhone 18 Pro Max (1320 x 2868): the screen's 2.17:1 at its 1320 lines.
+check grep -q "RECOMP_D3D_SCALE=2.7500 RECOMP_D3D_MSAA=1 RECOMP_AUDIO_GAIN=1.0000 touch=0 aspect=2.17273 wide=1" "$T/out.log"
 check cmp -s "$T/src/default.xbe" "$D/DOAXBV/disc/default.xbe"
 check test -f "$D/DOAXBV/disc/sub/a.txt"
 check test ! -e "$D/DOAXBV/disc/\$SystemUpdate"
@@ -77,9 +79,23 @@ check test -f "$D/DOAXBV/settings.ini"
 check run 10 "$D/DOAXBV" "$D"
 check grep -q "prepare=1" "$T/out.log"
 # 3. Settings are read.
-printf 'resolution = 720\nmsaa = 4\nvolume = 50\ntouch_controls = off\nenv.RECOMP_TEST_EXTRA = 7\n' >"$D/DOAXBV/settings.ini"
+printf 'aspect = 16:9\nresolution = 720\nmsaa = 4\nvolume = 50\ntouch_controls = off\nenv.RECOMP_TEST_EXTRA = 7\n' >"$D/DOAXBV/settings.ini"
 check run 10 "$D/DOAXBV" "$D"
-check grep -q "RECOMP_D3D_SCALE=1.5000 RECOMP_D3D_MSAA=4 RECOMP_AUDIO_GAIN=0.5000 touch=2" "$T/out.log"
+check grep -q "RECOMP_D3D_SCALE=1.5000 RECOMP_D3D_MSAA=4 RECOMP_AUDIO_GAIN=0.5000 touch=2 aspect=- wide=1" "$T/out.log"
+printf 'aspect = 4:3\n' >"$D/DOAXBV/settings.ini"
+check run 10 "$D/DOAXBV" "$D"
+check grep -q "RECOMP_D3D_SCALE=2.7500 .* aspect=- wide=0" "$T/out.log"
+# 3b. The first version's untouched defaults move to this version's; an edited value stays.
+printf '# x\n# 3D 렌더 높이 (render height): 480 = 원본, 720, 960, 1080, 1440. 높을수록 무거워요.\nresolution = 960\nmsaa = 2\n# 16:9 화면 (0 = 원본 4:3)\nwidescreen = 1\n' >"$D/DOAXBV/settings.ini"
+check run 10 "$D/DOAXBV" "$D"
+check grep -q "RECOMP_D3D_SCALE=2.7500 RECOMP_D3D_MSAA=2 .* aspect=2.17273 wide=1" "$T/out.log"
+check grep -q "^resolution = native" "$D/DOAXBV/settings.ini"
+check grep -q "^aspect = screen" "$D/DOAXBV/settings.ini"
+check grep -q "^msaa = 2" "$D/DOAXBV/settings.ini"
+printf 'resolution = 1080\nwidescreen = 1\n' >"$D/DOAXBV/settings.ini"
+check run 10 "$D/DOAXBV" "$D"
+check grep -q "RECOMP_D3D_SCALE=2.2500 .* aspect=2.17273" "$T/out.log"
+check grep -q "^resolution = 1080" "$D/DOAXBV/settings.ini"
 # 4. A wrong disc and a wrong image: nothing changes, the screen waits.
 D=$T/two; mkdir -p "$D/DOAXBV/disc"; cp "$T/bad/default.xbe" "$D/DOAXBV/disc/"; cp "$T/bad.xiso" "$D/DOAXBV/"
 head -c 600000 /dev/urandom >"$D/broken.iso"

@@ -130,8 +130,12 @@ PORT_EXPORT int doaxbv_port_main(int argc, char **argv, int (*runner)(int, char 
     /* Edge swipes need a second swipe, so the touch controls near the edges work. */
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
 
+    /* The screen's pixels (an iPhone 18 Pro Max: 1320 x 2868, portrait). */
+    const CGSize pixels = UIScreen.mainScreen.nativeBounds.size;
+    SDL_Log("[ios-port] screen %.0f x %.0f pixels, %ld Hz, thermal state %ld", pixels.width, pixels.height,
+            (long)UIScreen.mainScreen.maximumFramesPerSecond, (long)NSProcessInfo.processInfo.thermalState);
     PortSettings settings;
-    port_settings_load(base, &settings);
+    port_settings_load(base, (int)pixels.width, (int)pixels.height, &settings);
 
     char xbe[PATH_MAX];
     if (is_check_build(runner)) {

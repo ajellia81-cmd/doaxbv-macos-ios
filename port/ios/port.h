@@ -35,8 +35,9 @@ typedef struct {
     bool delete_iso;       /* remove the image after a verified extraction */
 } PortSettings;
 /* Reads the file and exports the runner's RECOMP_* variables (only those not
-   already set in the environment). */
-void port_settings_load(const char *base, PortSettings *out);
+   already set in the environment). screen_w x screen_h: the screen's pixels
+   (0 x 0: unknown). */
+void port_settings_load(const char *base, int screen_w, int screen_h, PortSettings *out);
 
 /* disc_setup.c: makes sure base/disc holds the verified game files. Shows a
    status screen (its own SDL window, closed again before returning) while it
