@@ -18,7 +18,7 @@ CC=${CC:-cc}
 OS_DEFINE=-D__LINUX__
 [ "$(uname -s)" = Darwin ] && OS_DEFINE=-D__DARWIN__
 pass=0
-check() { if "$@"; then pass=$((pass + 1)); else echo "FAIL: $*"; exit 1; fi; }
+check() { if "$@"; then pass=$((pass + 1)); else echo "FAIL: $*"; echo "--- last output:"; tail -30 "$T/out.log" 2>/dev/null; exit 1; fi; }
 
 # A host extract-xiso to make the test images.
 $CC -O1 -w "$OS_DEFINE" -o "$T/exiso" "$XISO/extract-xiso.c"

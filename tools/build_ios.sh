@@ -65,7 +65,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "Python 3.
 SDK_IOS=$(xcrun --sdk iphoneos --show-sdk-path)
 SDK_MAC=$(xcrun --sdk macosx --show-sdk-path)
 echo "Xcode: $(xcodebuild -version | head -1); iOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"
-echo "Port version: $VERSION; bundle id: $BUNDLE_ID; mode: ${CHECK:+check}${CHECK:-game}"
+echo "Port version: $VERSION; bundle id: $BUNDLE_ID; mode: $([ -n "$CHECK" ] && echo check || echo game)"
 if [ -z "$CHECK" ]; then
     [ -f "$XBE" ] || fail "default.xbe not found (argument, DOAXBV_XBE or ./default.xbe)"
     sha=$(shasum -a 256 "$XBE" | cut -d' ' -f1)
