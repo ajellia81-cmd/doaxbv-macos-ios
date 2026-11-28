@@ -1,7 +1,7 @@
 /* iOS port (tools/patch_upstream_ios.py): the game's 2D at the screen's aspect.
  *
  * With RECOMP_D3D_ASPECT the back buffer is wider than 16:9 and the game's
- * 640-wide screen spreads over it. What the 2D task draws (0x0008A970: text,
+ * 720-wide screen spreads over it. What the 2D task draws (0x0008A970: text,
  * portraits, menus; upstream docs/free-camera.md) is pulled into the middle
  * 16:9 so it keeps its proportions:
  *  - its screen-space quads and lines on the back buffer (a full-width quad,
@@ -19,7 +19,7 @@
  * 0x5F2E5C and its 32-byte records from 0x5F2C38 (+0xC: the function). */
 
 #define IOS_PORT_UI_TASK 0x0008A970u
-#define IOS_PORT_SCREEN_W 640.0f
+#define IOS_PORT_SCREEN_W 720.0f /* the back buffer is 720x480 */
 
 static float ios_port_ui_squeeze(void)
 {
@@ -149,7 +149,8 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
 
     const char *decision;
     bool move_x = false, move_u_by_screen = false, move_u_by_x = false;
-    float slope = 0.0f, intercept = 0.0f;
+    bool follow[4] = {false, false, false, false};
+    float follow_slope[4] = {0.0f, 0.0f, 0.0f, 0.0f}, follow_intercept[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (!back) {
         /* The 2D task copying part of the screen into a texture of its own
            (the frosted glass behind a panel): read where the panel now is. */
@@ -162,24 +163,44 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
     } else if (!movie && low <= 1.0f && high >= W - 1.0f) {
         decision = "keep (full width)";
     } else if (low < -W || high > W * 2.0f) {
-        decision = "keep (not the 640-wide screen)";
+        decision = "keep (not the 720-wide screen)";
     } else {
         move_x = true;
         decision = movie ? "movie pulled in" : "pulled in";
         if (!movie && has_uv && high - low > 1.0f) {
-            /* u = a * x + b, b about 0: the quad shows a copy of the screen. */
-            slope = (u_at_high - u_at_low) / (high - low);
-            intercept = u_at_low - slope * low;
-            const float unit = slope * W;
-            bool mapped = isfinite(slope) && slope > 0.0f && (fabsf(unit - 1.0f) <= 0.05f || unit >= 128.0f) &&
-                          fabsf(intercept) <= unit * 0.02f;
-            for (uint32_t i = 0u; mapped && i < count; ++i) {
-                float x, u;
-                memcpy(&x, vertex_bytes + i * stride, sizeof x);
-                memcpy(&u, vertex_bytes + i * stride + uv, sizeof u);
-                mapped = fabsf(u - (slope * x + intercept)) <= unit * 0.01f;
+            /* u = a * x + b, b about 0: that texture coordinate set shows a
+               copy of the screen (the frosted glass of a panel samples the
+               screen copy in its second or third set). */
+            for (uint32_t set = 0u; set < texture_sets && set < 4u; ++set) {
+                const uint32_t at = uv + set * 8u;
+                if (at + 4u > stride) break;
+                float ua = 0.0f, ub = 0.0f;
+                for (uint32_t i = 0u; i < count; ++i) {
+                    float x, u;
+                    memcpy(&x, vertex_bytes + i * stride, sizeof x);
+                    memcpy(&u, vertex_bytes + i * stride + at, sizeof u);
+                    if (x == low) ua = u;
+                    if (x == high) ub = u;
+                }
+                const float a = (ub - ua) / (high - low);
+                const float b = ua - a * low;
+                const float unit = a * W;
+                bool mapped = isfinite(a) && a > 0.0f && (fabsf(unit - 1.0f) <= 0.05f || unit >= 128.0f) &&
+                              fabsf(b) <= unit * 0.02f;
+                for (uint32_t i = 0u; mapped && i < count; ++i) {
+                    float x, u;
+                    memcpy(&x, vertex_bytes + i * stride, sizeof x);
+                    memcpy(&u, vertex_bytes + i * stride + at, sizeof u);
+                    mapped = fabsf(u - (a * x + b)) <= unit * 0.01f;
+                }
+                if (mapped) {
+                    follow[set] = true;
+                    follow_slope[set] = a;
+                    follow_intercept[set] = b;
+                    move_u_by_x = true;
+                }
             }
-            if (mapped) { move_u_by_x = true; decision = "pulled in, screen texture follows"; }
+            if (move_u_by_x) decision = follow[0] ? "pulled in, screen texture follows" : "pulled in, screen copy in a later set follows";
         }
     }
     ios_port_trace("quad", task, back, fvf, count, low, high, ulow, uhigh, draw, decision);
@@ -196,9 +217,10 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
             memcpy(&x, v, sizeof x);
             x = W * 0.5f + (x - W * 0.5f) * squeeze;
             memcpy(v, &x, sizeof x);
-            if (move_u_by_x) {
-                const float u = slope * x + intercept;
-                memcpy(v + uv, &u, sizeof u);
+            for (uint32_t set = 0u; move_u_by_x && set < 4u; ++set) {
+                if (!follow[set]) continue;
+                const float u = follow_slope[set] * x + follow_intercept[set];
+                memcpy(v + uv + set * 8u, &u, sizeof u);
             }
         }
         if (move_u_by_screen) {
@@ -240,7 +262,7 @@ static void ios_port_center_program(uint32_t device, float *vs, float *vo, float
     ios_port_trace("program", task, back, 0u, 0u, vo[0] - fabsf(vs[0]), vo[0] + fabsf(vs[0]), 0.0f, 0.0f, NULL,
         pull ? "pulled in" : "keep");
     if (!pull) return;
-    const float center = 320.0f * scale + offset;
+    const float center = IOS_PORT_SCREEN_W * 0.5f * scale + offset;
     vs[0] *= squeeze;
     vo[0] = center + (vo[0] - center) * squeeze;
 }

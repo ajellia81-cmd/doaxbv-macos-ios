@@ -16,7 +16,7 @@ wide, Hor+: the same height, more to the sides.
 * d3d_presenter_sdl_gpu.cpp: the widescreen back buffer gets that ratio
   instead of 16:9, so the wider view is drawn at full width, pixel for pixel.
 
-2D (HUD, menus) is laid out by the game in its 640-wide screen and so spans
+2D (HUD, menus) is laid out by the game in its 720-wide screen and so spans
 the full width too. Without RECOMP_D3D_ASPECT nothing changes.
 """
 from pathlib import Path
