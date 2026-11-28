@@ -107,7 +107,7 @@ DOAXBV_IOS_CHECK=1 tools/build_ios.sh      # → out/DOAXBV-check.ipa (게임 �
 | `touch_controls` | `auto` | `auto`(게임패드가 없을 때만), `always`, `off` |
 | `touch_opacity`, `touch_size` | `40`, `100` | 터치 버튼 투명도·크기 (%) |
 | `delete_iso_after_extract` | `1` | 이미지를 푼 뒤 지우기 |
-| `env.이름` | | 그 밖의 런타임 변수 (예: `env.RECOMP_INPUT_TRACE = 1`) |
+| `env.이름` | | 그 밖의 런타임 변수 (예: `env.RECOMP_INPUT_TRACE = 1`). `env.RECOMP_IOS_HUD_TRACE = 1`이면 화면비 보정이 만난 그리기 종류와 처리 결과를 로그에 남겨요(화면 문제 보고용) |
 
 ## 조작
 
