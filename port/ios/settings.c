@@ -22,6 +22,8 @@ static const char kDefaults[] =
     "aspect = screen\n"
     "# 렌더 높이: native (화면 픽셀과 1:1), 또는 480 (원본), 720, 960, 1080 ... 높을수록 무거워요\n"
     "resolution = native\n"
+    "# HUD·메뉴: center (가운데 16:9에 원래 비율로), stretch (화면 폭으로 펴기)\n"
+    "hud = center\n"
     "# MSAA: 1 (끔), 2, 4, 8\n"
     "msaa = 1\n"
     "# 안개 (fog)\n"
@@ -172,6 +174,8 @@ void port_settings_load(const char *base, int screen_w, int screen_h, PortSettin
             c.resolution = !strcmp(value, "native") ? 0 : clamp_int(value, 240, 2880, c.resolution);
         } else if (!strcmp(key, "aspect")) {
             c.aspect = !strcmp(value, "16:9") ? ASPECT_16_9 : !strcmp(value, "4:3") ? ASPECT_4_3 : ASPECT_SCREEN;
+        } else if (!strcmp(key, "hud")) {
+            set_default("RECOMP_IOS_HUD", !strcmp(value, "stretch") ? "stretch" : "center");
         } else if (!strcmp(key, "msaa")) {
             c.msaa = clamp_int(value, 1, 8, c.msaa);
         } else if (!strcmp(key, "volume")) {

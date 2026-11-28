@@ -108,3 +108,90 @@ patch("runner.cpp", [
         return false;
     }}"""),
 ])
+
+# The game's 2D (HUD, menus) back to its own proportions at a wider aspect:
+# the screen-space quads and lines the 2D task draws to the back buffer are
+# drawn from a copy whose x is pulled into the middle 16:9 of the 640-wide
+# screen. 0x0008A970 is the task that draws the 2D text, portraits, menus and
+# the demo's logo (upstream docs/free-camera.md); the scheduler keeps the
+# running task's index at 0x5F2E5C and its 32-byte records from 0x5F2C38
+# (+0xC: the task's function). A quad spanning the whole width (a backdrop, a
+# fade) keeps the full width. Screen-space draws of the 3D scene's tasks (a lens
+# flare, a marker over a character) already sit where the wider camera put
+# them and are left alone. RECOMP_IOS_HUD=stretch turns this off.
+UI_HELPER = f"""
+/* {MARK}: the 2D task's screen-space draws pulled into the middle 16:9. */
+static float ios_port_ui_squeeze(void)
+{{
+    static float squeeze = -1.0f;
+    if (squeeze < 0.0f) {{
+        const char *aspect_env = getenv("RECOMP_D3D_ASPECT");
+        const char *hud = getenv("RECOMP_IOS_HUD");
+        const char *wide = getenv("RECOMP_D3D_WIDESCREEN");
+        const float aspect = aspect_env ? strtof(aspect_env, NULL) : 0.0f;
+        squeeze = 0.0f;
+        if (isfinite(aspect) && aspect > 16.0f / 9.0f + 0.01f && aspect < 4.0f &&
+            !(hud && strcmp(hud, "stretch") == 0) && !(wide && strcmp(wide, "0") == 0)) {{
+            squeeze = (16.0f / 9.0f) / aspect;
+            fprintf(stderr, "recomp ios: 2D task drawn in the middle 16:9 (x %.4f)\\n", squeeze);
+        }}
+    }}
+    return squeeze;
+}}
+
+static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes, uint32_t count,
+    uint32_t stride, uint32_t fvf)
+{{
+    const float squeeze = ios_port_ui_squeeze();
+    if (squeeze <= 0.0f || fvf == 0x42u || count == 0u || stride < 16u) return NULL;
+    if (*recomp_memory_u32(device + D3D_CURRENT_RENDER_TARGET_OFFSET) !=
+        *recomp_memory_u32(device + D3D_BACK_BUFFER_OFFSET)) return NULL;
+    const uint32_t task = *recomp_memory_u32(0x005F2E5Cu);
+    if (task >= 17u || *recomp_memory_u32(0x005F2C38u + task * 0x20u + 0x0Cu) != 0x0008A970u) return NULL;
+    float low = INFINITY, high = -INFINITY;
+    for (uint32_t i = 0u; i < count; ++i) {{
+        float x;
+        memcpy(&x, vertex_bytes + i * stride, sizeof x);
+        low = fminf(low, x);
+        high = fmaxf(high, x);
+    }}
+    const float width = 640.0f;
+    if (low <= 1.0f && high >= width - 1.0f) return NULL; /* a full-width backdrop or fade */
+    if (low < -width || high > width * 2.0f) return NULL;  /* not the 640-wide screen */
+    uint8_t *copy = malloc((size_t)count * stride);
+    if (copy == NULL) return NULL;
+    memcpy(copy, vertex_bytes, (size_t)count * stride);
+    for (uint32_t i = 0u; i < count; ++i) {{
+        float x;
+        memcpy(&x, copy + i * stride, sizeof x);
+        x = width * 0.5f + (x - width * 0.5f) * squeeze;
+        memcpy(copy + i * stride, &x, sizeof x);
+    }}
+    return copy;
+}}
+
+"""
+
+patch("d3d_draw_adapter.c", [
+    ("""static void recomp_d3d_draw_vertices_up_adapter(void)
+{""", UI_HELPER + """static void recomp_d3d_draw_vertices_up_adapter(void)
+{"""),
+    ("""    uint32_t device = 0u, fvf = 0u;
+    const char *decline = NULL;
+""", """    uint32_t device = 0u, fvf = 0u;
+    const char *decline = NULL;
+    uint8_t *ios_ui_vertices = NULL; /* """ + MARK + """ */
+"""),
+    ("""    if (!lines && screen_masked(device, vertex_bytes, stride)) goto finished;
+""", """    if (!lines && screen_masked(device, vertex_bytes, stride)) goto finished;
+    ios_ui_vertices = ios_port_center_ui(device, vertex_bytes, count, stride, fvf);
+    if (ios_ui_vertices != NULL) vertex_bytes = ios_ui_vertices;
+"""),
+    ("""finished:
+    free(line_indices);
+    if (device != 0u) capture_up(device, fvf, stride, vertices, count, decline);""",
+     """finished:
+    free(line_indices);
+    free(ios_ui_vertices);
+    if (device != 0u) capture_up(device, fvf, stride, vertices, count, decline);"""),
+])
