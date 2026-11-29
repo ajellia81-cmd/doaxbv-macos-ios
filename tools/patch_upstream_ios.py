@@ -254,6 +254,58 @@ patch("audio_output_sdl.cpp", [
 """),
 ])
 
+patch("dsound_service_adapter.c", [
+    ("""    RecompDsoundBufferModel model;
+    RecompDsoundBufferModel output_model;
+} BufferClock;""",
+     """    RecompDsoundBufferModel model;
+    RecompDsoundBufferModel output_model;
+    /* """ + MARK + """: the ADPCM block the pump stopped inside, decoded.
+       The guest refills the ring right behind the cursor it reads, which can
+       overwrite the start of that block (its header and first nibbles)
+       before the pump comes back for the rest; decoding the block again then
+       gives noise. adpcm_next is the decoded offset the cached block goes on
+       from (0: none). */
+    uint32_t adpcm_block, adpcm_next;
+    int16_t adpcm_decoded[XBOX_ADPCM_BLOCK_SAMPLES * 2];
+} BufferClock;"""),
+    ("""            uint8_t block[XBOX_ADPCM_BLOCK_BYTES * 2];
+            int16_t decoded[XBOX_ADPCM_BLOCK_SAMPLES * 2];
+            uint32_t within = offset % decoded_bytes;
+            uint32_t count = decoded_bytes - within;
+            if (count > bytes - written) count = bytes - written;
+            memcpy(block, clock->pcm + offset / decoded_bytes * block_bytes,
+                block_bytes);
+            if (!xbox_adpcm_decode_block(block, block_bytes, channels,
+                    decoded, XBOX_ADPCM_BLOCK_SAMPLES * 2u)) {
+                output->playing = 0u;
+                return;
+            }
+            memcpy(pcm + written, (uint8_t *)decoded + within, count);
+            written += count;
+            offset += count;""",
+     """            uint8_t block[XBOX_ADPCM_BLOCK_BYTES * 2];
+            int16_t *decoded = clock->adpcm_decoded;
+            uint32_t within = offset % decoded_bytes;
+            uint32_t count = decoded_bytes - within;
+            uint32_t block_index = offset / decoded_bytes;
+            if (count > bytes - written) count = bytes - written;
+            if (!(within != 0u && clock->adpcm_next == offset + 1u && clock->adpcm_block == block_index)) {
+                memcpy(block, clock->pcm + block_index * block_bytes, block_bytes);
+                if (!xbox_adpcm_decode_block(block, block_bytes, channels,
+                        decoded, XBOX_ADPCM_BLOCK_SAMPLES * 2u)) {
+                    clock->adpcm_next = 0u;
+                    output->playing = 0u;
+                    return;
+                }
+            }
+            memcpy(pcm + written, (uint8_t *)decoded + within, count);
+            written += count;
+            offset += count;
+            clock->adpcm_block = block_index;
+            clock->adpcm_next = offset + 1u;"""),
+])
+
 patch("cri_service_adapter.c", [
     ("""static void recomp_mwp_color_convert_adapter(void)
 {""", """void recomp_ios_port_note_movie(const void *output, size_t bytes); /* """ + MARK + """ */
