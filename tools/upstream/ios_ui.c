@@ -7,7 +7,8 @@
  *  - its screen-space quads and lines on the back buffer (a full-width quad,
  *    a backdrop or a fade, keeps the full width);
  *  - its 3D on the back buffer (menu item previews): fixed-function draws
- *    through their transform's x column, vertex programs through vs/vo;
+ *    move their model origin (the shape is already right, projected at the
+ *    screen's aspect), vertex programs scale through vs/vo;
  *  - its reads of the back buffer (the frosted glass behind a panel, a
  *    blurred backdrop): the presenter hands it the middle 16:9 stretched to
  *    the whole texture, so any copy of the screen it makes, through any
@@ -232,8 +233,19 @@ static bool ios_port_centre_screen_read(void)
     return ios_port_ui_squeeze() > 0.0f && ios_port_task_function() == IOS_PORT_UI_TASK;
 }
 
-/* Fixed-function 3D: the presenter draws over the whole target, so the x of
-   clip space scaled about 0 is the picture pulled to the screen's middle. */
+/* Fixed-function 3D (the item previews of the shop and the menus): the
+   game already projects it at the screen's aspect, so its shape is right;
+   only where it stands moves. Its model origin goes from clip x c to s * c:
+   clip.x += (s - 1) * c * clip.w, which keeps every vertex's offset from the
+   origin as the game drew it. */
+static void ios_port_shift_origin(float m[16], float squeeze)
+{
+    if (!(fabsf(m[15]) > 1e-6f)) return;
+    const float c = m[12] / m[15];
+    if (!isfinite(c)) return;
+    for (uint32_t r = 0u; r < 4u; ++r) m[r * 4u] += (squeeze - 1.0f) * c * m[r * 4u + 3u];
+}
+
 static void ios_port_center_transform(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 {
     const float squeeze = ios_port_ui_squeeze();
@@ -242,12 +254,10 @@ static void ios_port_center_transform(uint32_t device, RecompD3dPresenterDrawCom
     const bool back = ios_port_on_backbuffer(device);
     const bool pull = task == IOS_PORT_UI_TASK && back;
     ios_port_trace("3d", task, back, draw->fvf, draw->vertex_count, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, draw,
-        pull ? "pulled in" : task == IOS_PORT_UI_TASK ? "keep (offscreen)" : "keep (not the 2D task)");
+        pull ? "moved to the middle" : task == IOS_PORT_UI_TASK ? "keep (offscreen)" : "keep (not the 2D task)");
     if (!pull) return;
-    for (uint32_t r = 0u; r < 4u; ++r) {
-        draw->transform[r * 4u] *= squeeze;
-        for (uint32_t k = 0u; k < draw->blend_weight_count && k < 3u; ++k) draw->blend_transforms[k][r * 4u] *= squeeze;
-    }
+    ios_port_shift_origin(draw->transform, squeeze);
+    for (uint32_t k = 0u; k < draw->blend_weight_count && k < 3u; ++k) ios_port_shift_origin(draw->blend_transforms[k], squeeze);
 }
 
 /* Vertex programs: their screen mapping is vs * position + vo. */
