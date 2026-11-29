@@ -233,6 +233,27 @@ patch("d3d_presenter.h", [
 """),
 ])
 
+patch("audio_output_sdl.cpp", [
+    ("""constexpr uint32_t kPrerollMs = 50;""",
+     """constexpr uint32_t kPrerollMs = 80; /* """ + MARK + """: iOS wakes the pump less evenly */"""),
+    ("""    if (starved && voice.bytes_submitted > 0) ++underruns;
+""", """    if (starved && voice.bytes_submitted > 0) ++underruns;
+    { /* """ + MARK + """: a voice that ran dry while it was still being fed
+         (its last buffer came under half a second ago) is heard as a gap. */
+        static uint64_t last_submit_ms[kVoiceCount];
+        static unsigned long long gaps;
+        const uint64_t now_ms = SDL_GetTicks();
+        if (starved && voice.bytes_submitted > 0 && now_ms - last_submit_ms[slot] < 500u) {
+            ++gaps;
+            if (gaps <= 50u || gaps % 100u == 0u)
+                std::fprintf(stderr, "[audio-output] ran dry slot=%u rate=%u after %llu ms (gap %llu)\\n", slot,
+                    sample_rate, static_cast<unsigned long long>(now_ms - last_submit_ms[slot]), gaps);
+        }
+        last_submit_ms[slot] = now_ms;
+    }
+"""),
+])
+
 patch("cri_service_adapter.c", [
     ("""static void recomp_mwp_color_convert_adapter(void)
 {""", """void recomp_ios_port_note_movie(const void *output, size_t bytes); /* """ + MARK + """ */

@@ -15,6 +15,7 @@
 #import <UIKit/UIKit.h>
 #import <GameController/GameController.h>
 #include <SDL3/SDL.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <string.h>
 
@@ -447,10 +448,27 @@ static void pause_sound(bool pause)
     }
 }
 
+/* While away the runtime's sound pump goes on taking the guest's rings by
+   the clock into a paused device, piling up most of a second of stale sound
+   that played on return. It is muted while away, and every voice starts
+   afresh on return (a new voice begins behind its own short silence). */
+static void quiet_runtime_sound(bool away)
+{
+    void (*set_muted)(int) = (void (*)(int))dlsym(RTLD_DEFAULT, "recomp_dsound_service_adapter_set_muted");
+    void (*reset_voice)(uint32_t) = (void (*)(uint32_t))dlsym(RTLD_DEFAULT, "recomp_audio_output_reset_voice");
+    if (away) {
+        if (set_muted) set_muted(1);
+        return;
+    }
+    if (reset_voice) for (uint32_t slot = 0; slot < 256u; ++slot) reset_voice(slot);
+    if (set_muted) set_muted(0);
+}
+
 static void hold_while_away(void)
 {
     if (s_holding || !s_away) return;
     s_holding = YES;
+    quiet_runtime_sound(true);
     pause_sound(true);
     SDL_Log("[ios-port] the app left: the game waits (%d sound device(s) paused)", s_paused_count);
     [s_view releaseAll];
@@ -460,6 +478,7 @@ static void hold_while_away(void)
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
         }
     }
+    quiet_runtime_sound(false);
     pause_sound(false);
     SDL_Log("[ios-port] back after %.1f s: the game goes on", CFAbsoluteTimeGetCurrent() - since);
     s_holding = NO;
