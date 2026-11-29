@@ -9,11 +9,11 @@
  *  - its 3D on the back buffer (menu item previews): fixed-function draws
  *    move their model origin (the shape is already right, projected at the
  *    screen's aspect), vertex programs scale through vs/vo;
- *  - its reads of the back buffer (the frosted glass behind a panel, a
- *    blurred backdrop): the presenter hands it the middle 16:9 stretched to
- *    the whole texture, so any copy of the screen it makes, through any
- *    texture set or chain of offscreen targets, matches where its panels are
- *    drawn (a backdrop drawn full width from such a copy shows the middle).
+ *  - its reads of part of the back buffer (the frosted glass behind a
+ *    panel): the presenter hands it the middle 16:9 stretched to the whole
+ *    texture, so the copy, through any texture set or chain of offscreen
+ *    targets, matches where its panels are drawn. A read of the whole screen
+ *    (a blurred backdrop, drawn full width) takes the whole screen.
  * Movie frames (the texture the CRI decoder wrote) are pulled in whichever
  * task draws them, full width or not. RECOMP_IOS_HUD=stretch turns all of it
  * off; RECOMP_IOS_HUD_TRACE=1 logs each distinct kind of draw met and what
@@ -112,33 +112,15 @@ static bool ios_port_is_movie(const void *texture)
     return false;
 }
 
-/* Offscreen targets holding a whole copy of the screen as the 2D task read
-   it (the middle 16:9), directly or through a full-target pass (a blur). */
-static uint32_t ios_port_screen_copies[8];
-static unsigned ios_port_screen_copy_next;
-
-static bool ios_port_is_screen_copy(uint32_t data)
-{
-    for (unsigned i = 0u; data != 0u && i < 8u; ++i)
-        if (ios_port_screen_copies[i] == data) return true;
-    return false;
-}
-
-static void ios_port_note_screen_copy(uint32_t data)
-{
-    if (data == 0u || ios_port_is_screen_copy(data)) return;
-    ios_port_screen_copies[ios_port_screen_copy_next] = data;
-    ios_port_screen_copy_next = (ios_port_screen_copy_next + 1u) % 8u;
-}
-
 /* Screen-space (XYZRHW) quads and lines. Returns a moved copy of the
    vertices, or NULL to draw them as they are. Texture coordinates are never
-   touched: what the 2D task reads of the back buffer is the middle 16:9
-   stretched to the whole texture (ios_port_centre_screen_read, done by the
-   presenter), so every copy of the screen it makes lines up with its moved
-   panels in whatever texture set or chain of offscreen targets it uses. */
+   touched: what the 2D task reads of part of the back buffer is the middle
+   16:9 stretched to the whole texture (ios_port_centre_screen_read, done by
+   the presenter), so every partial copy of the screen it makes lines up with
+   its moved panels in whatever texture set or chain of offscreen targets it
+   uses. A read of the whole screen gets the whole screen. */
 static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes, uint32_t count,
-    uint32_t stride, uint32_t fvf, const RecompD3dPresenterDrawCommand *draw)
+    uint32_t stride, uint32_t fvf, RecompD3dPresenterDrawCommand *draw)
 {
     const float squeeze = ios_port_ui_squeeze();
     if (squeeze <= 0.0f || fvf == 0x42u || count == 0u || stride < 16u) return NULL;
@@ -173,55 +155,33 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
     }
 
     const char *decision;
-    bool move_x = false, zoom_v = false;
-    const uint32_t source = draw->has_texture ? draw->texture.data : 0u;
+    bool move_x = false;
     if (!back) {
-        /* A whole read of the screen, or a full pass over such a copy. */
+        /* A read of the whole screen (a blurred backdrop drawn full width)
+           takes all of it; a read of part of it (the glass behind a panel)
+           the middle 16:9, where the panel is. */
         const float unit = draw->texture.linear ? (float)draw->texture.width : 1.0f;
-        const float target_w = (float)draw->target.color.width;
-        const bool whole_read = draw->ios_center_screen_read && ulow <= unit * 0.01f && uhigh >= unit * 0.99f;
-        const bool full_pass = ios_port_is_screen_copy(source) && target_w > 0.0f &&
-                               low <= 1.0f && high >= target_w - 1.0f;
-        if (ui && (whole_read || full_pass)) ios_port_note_screen_copy(draw->target.color.data);
-        decision = ui && draw->ios_center_screen_read ? "keep (offscreen, reads the middle 16:9)" :
-                   ui && full_pass ? "keep (offscreen, passes a screen copy on)" : "keep (offscreen)";
+        if (draw->ios_center_screen_read && ulow <= unit * 0.01f && uhigh >= unit * 0.99f) {
+            draw->ios_center_screen_read = false;
+            decision = "keep (offscreen, reads the whole screen)";
+        } else {
+            decision = ui && draw->ios_center_screen_read ? "keep (offscreen, reads the middle 16:9)" : "keep (offscreen)";
+        }
     } else if (!ui && !movie) decision = "keep (not the 2D task)";
-    else if (!movie && low <= 1.0f && high >= W - 1.0f) {
-        /* A full-width backdrop from a screen copy holds the middle 16:9:
-           show it at its own proportions, cut top and bottom. */
-        zoom_v = ui && ios_port_is_screen_copy(source) && texture_sets > 0u && uv + 8u <= stride;
-        decision = zoom_v ? "keep (full width), screen copy shown unstretched" : "keep (full width)";
-    }
+    else if (!movie && low <= 1.0f && high >= W - 1.0f) decision = "keep (full width)";
     else if (low < -W || high > W * 2.0f) decision = "keep (not the 720-wide screen)";
     else { move_x = true; decision = movie ? "movie pulled in" : "pulled in"; }
     ios_port_trace("quad", task, back, fvf, count, low, high, top, bottom, ulow, uhigh, draw, decision);
-    if (!move_x && !zoom_v) return NULL;
+    if (!move_x) return NULL;
 
     uint8_t *copy = malloc((size_t)count * stride);
     if (copy == NULL) return NULL;
     memcpy(copy, vertex_bytes, (size_t)count * stride);
-    float vlow = INFINITY, vhigh = -INFINITY;
-    for (uint32_t i = 0u; zoom_v && i < count; ++i) {
-        float v;
-        memcpy(&v, copy + i * stride + uv + 4u, sizeof v);
-        vlow = fminf(vlow, v);
-        vhigh = fmaxf(vhigh, v);
-    }
     for (uint32_t i = 0u; i < count; ++i) {
-        uint8_t *vertex = copy + i * stride;
-        if (move_x) {
-            float x;
-            memcpy(&x, vertex, sizeof x);
-            x = W * 0.5f + (x - W * 0.5f) * squeeze;
-            memcpy(vertex, &x, sizeof x);
-        }
-        if (zoom_v) {
-            const float centre = (vlow + vhigh) * 0.5f;
-            float v;
-            memcpy(&v, vertex + uv + 4u, sizeof v);
-            v = centre + (v - centre) * squeeze;
-            memcpy(vertex + uv + 4u, &v, sizeof v);
-        }
+        float x;
+        memcpy(&x, copy + i * stride, sizeof x);
+        x = W * 0.5f + (x - W * 0.5f) * squeeze;
+        memcpy(copy + i * stride, &x, sizeof x);
     }
     return copy;
 }
