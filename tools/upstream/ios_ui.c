@@ -111,6 +111,25 @@ static bool ios_port_is_movie(const void *texture)
     return false;
 }
 
+/* Offscreen targets holding a whole copy of the screen as the 2D task read
+   it (the middle 16:9), directly or through a full-target pass (a blur). */
+static uint32_t ios_port_screen_copies[8];
+static unsigned ios_port_screen_copy_next;
+
+static bool ios_port_is_screen_copy(uint32_t data)
+{
+    for (unsigned i = 0u; data != 0u && i < 8u; ++i)
+        if (ios_port_screen_copies[i] == data) return true;
+    return false;
+}
+
+static void ios_port_note_screen_copy(uint32_t data)
+{
+    if (data == 0u || ios_port_is_screen_copy(data)) return;
+    ios_port_screen_copies[ios_port_screen_copy_next] = data;
+    ios_port_screen_copy_next = (ios_port_screen_copy_next + 1u) % 8u;
+}
+
 /* Screen-space (XYZRHW) quads and lines. Returns a moved copy of the
    vertices, or NULL to draw them as they are. Texture coordinates are never
    touched: what the 2D task reads of the back buffer is the middle 16:9
@@ -153,23 +172,55 @@ static uint8_t *ios_port_center_ui(uint32_t device, const uint8_t *vertex_bytes,
     }
 
     const char *decision;
-    bool move_x = false;
-    if (!back) decision = ui && draw->ios_center_screen_read ? "keep (offscreen, reads the middle 16:9)" : "keep (offscreen)";
-    else if (!ui && !movie) decision = "keep (not the 2D task)";
-    else if (!movie && low <= 1.0f && high >= W - 1.0f) decision = "keep (full width)";
+    bool move_x = false, zoom_v = false;
+    const uint32_t source = draw->has_texture ? draw->texture.data : 0u;
+    if (!back) {
+        /* A whole read of the screen, or a full pass over such a copy. */
+        const float unit = draw->texture.linear ? (float)draw->texture.width : 1.0f;
+        const float target_w = (float)draw->target.color.width;
+        const bool whole_read = draw->ios_center_screen_read && ulow <= unit * 0.01f && uhigh >= unit * 0.99f;
+        const bool full_pass = ios_port_is_screen_copy(source) && target_w > 0.0f &&
+                               low <= 1.0f && high >= target_w - 1.0f;
+        if (ui && (whole_read || full_pass)) ios_port_note_screen_copy(draw->target.color.data);
+        decision = ui && draw->ios_center_screen_read ? "keep (offscreen, reads the middle 16:9)" :
+                   ui && full_pass ? "keep (offscreen, passes a screen copy on)" : "keep (offscreen)";
+    } else if (!ui && !movie) decision = "keep (not the 2D task)";
+    else if (!movie && low <= 1.0f && high >= W - 1.0f) {
+        /* A full-width backdrop from a screen copy holds the middle 16:9:
+           show it at its own proportions, cut top and bottom. */
+        zoom_v = ui && ios_port_is_screen_copy(source) && texture_sets > 0u && uv + 8u <= stride;
+        decision = zoom_v ? "keep (full width), screen copy shown unstretched" : "keep (full width)";
+    }
     else if (low < -W || high > W * 2.0f) decision = "keep (not the 720-wide screen)";
     else { move_x = true; decision = movie ? "movie pulled in" : "pulled in"; }
     ios_port_trace("quad", task, back, fvf, count, low, high, top, bottom, ulow, uhigh, draw, decision);
-    if (!move_x) return NULL;
+    if (!move_x && !zoom_v) return NULL;
 
     uint8_t *copy = malloc((size_t)count * stride);
     if (copy == NULL) return NULL;
     memcpy(copy, vertex_bytes, (size_t)count * stride);
+    float vlow = INFINITY, vhigh = -INFINITY;
+    for (uint32_t i = 0u; zoom_v && i < count; ++i) {
+        float v;
+        memcpy(&v, copy + i * stride + uv + 4u, sizeof v);
+        vlow = fminf(vlow, v);
+        vhigh = fmaxf(vhigh, v);
+    }
     for (uint32_t i = 0u; i < count; ++i) {
-        float x;
-        memcpy(&x, copy + i * stride, sizeof x);
-        x = W * 0.5f + (x - W * 0.5f) * squeeze;
-        memcpy(copy + i * stride, &x, sizeof x);
+        uint8_t *vertex = copy + i * stride;
+        if (move_x) {
+            float x;
+            memcpy(&x, vertex, sizeof x);
+            x = W * 0.5f + (x - W * 0.5f) * squeeze;
+            memcpy(vertex, &x, sizeof x);
+        }
+        if (zoom_v) {
+            const float centre = (vlow + vhigh) * 0.5f;
+            float v;
+            memcpy(&v, vertex + uv + 4u, sizeof v);
+            v = centre + (v - centre) * squeeze;
+            memcpy(vertex + uv + 4u, &v, sizeof v);
+        }
     }
     return copy;
 }
