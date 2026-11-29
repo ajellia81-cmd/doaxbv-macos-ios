@@ -234,6 +234,46 @@ patch("d3d_presenter.h", [
 ])
 
 patch("audio_output_sdl.cpp", [
+    ("""        voice.gain = 1.0f;
+        voice.ratio = 1.0f;""",
+     """        voice.gain = -1.0f; /* """ + MARK + """: no gain yet, start at the first */
+        voice.ratio = 1.0f;"""),
+    ("""    if (gain != voice.gain) {
+        voice.gain = gain;
+        SDL_SetAudioStreamGain(voice.stream, gain);
+    }""",
+     """    /* """ + MARK + """: SDL applies a stream's gain as a step at whatever
+       sample the device happens to be reading, so the game's volume slides
+       (fades, music lowered under a voice) came out as a crackle. The gain is
+       ramped through each buffer instead, from the last one to this one, as
+       the Xbox's voice processor and XAudio2 do. */
+    const float from_gain = voice.gain < 0.0f ? gain : voice.gain;
+    voice.gain = gain;"""),
+    ("""    if (!putData(voice, slot, pcm, bytes)) return;
+
+    ++submitted_buffers;""",
+     """    {
+        static std::vector<uint8_t> scaled;
+        scaled.resize(bytes);
+        const uint32_t frames = bytes / block_align;
+        for (uint32_t i = 0; i < frames; ++i) {
+            const float g = from_gain + (gain - from_gain) * (static_cast<float>(i + 1) / frames);
+            for (uint32_t ch = 0; ch < channels; ++ch) {
+                if (bits_per_sample == 16) {
+                    int16_t v;
+                    std::memcpy(&v, pcm + (i * channels + ch) * 2, 2);
+                    const int16_t out = static_cast<int16_t>(std::lrintf(v * g));
+                    std::memcpy(scaled.data() + (i * channels + ch) * 2, &out, 2);
+                } else {
+                    const int v = pcm[i * channels + ch] - 128;
+                    scaled[i * channels + ch] = static_cast<uint8_t>(128 + std::lrintf(v * g));
+                }
+            }
+        }
+        if (!putData(voice, slot, scaled.data(), bytes)) return;
+    }
+
+    ++submitted_buffers;"""),
     ("""constexpr uint32_t kPrerollMs = 50;""",
      """constexpr uint32_t kPrerollMs = 80; /* """ + MARK + """: iOS wakes the pump less evenly */"""),
     ("""    if (starved && voice.bytes_submitted > 0) ++underruns;
@@ -246,10 +286,41 @@ patch("audio_output_sdl.cpp", [
         if (starved && voice.bytes_submitted > 0 && now_ms - last_submit_ms[slot] < 500u) {
             ++gaps;
             if (gaps <= 50u || gaps % 100u == 0u)
-                std::fprintf(stderr, "[audio-output] ran dry slot=%u rate=%u after %llu ms (gap %llu)\\n", slot,
-                    sample_rate, static_cast<unsigned long long>(now_ms - last_submit_ms[slot]), gaps);
+                std::fprintf(stderr, "[audio-output] ran dry slot=%u rate=%u t=%llu ms after %llu ms (gap %llu)\\n", slot,
+                    sample_rate, static_cast<unsigned long long>(now_ms), static_cast<unsigned long long>(now_ms - last_submit_ms[slot]), gaps);
         }
         last_submit_ms[slot] = now_ms;
+        /* A click in what the game hands over: one step far larger than the
+           steps around it, inside a buffer or across from the last one. */
+        static int16_t last_frame[kVoiceCount][2];
+        static bool have_last[kVoiceCount];
+        static unsigned long long clicks;
+        if (bits_per_sample == 16) {
+            const int16_t *s16 = reinterpret_cast<const int16_t *>(pcm);
+            const uint32_t frames = bytes / block_align;
+            for (uint32_t ch = 0; ch < channels; ++ch) {
+                int prev = have_last[slot] && !starved ? last_frame[slot][ch] : INT32_MIN;
+                int prev_step = 0;
+                for (uint32_t i = 0; i < frames; ++i) {
+                    const int cur = s16[i * channels + ch];
+                    if (prev != INT32_MIN) {
+                        const int step = cur - prev;
+                        const int next = i + 1 < frames ? s16[(i + 1) * channels + ch] - cur : 0;
+                        if (std::abs(step) > 12000 && std::abs(prev_step) < 3000 && std::abs(next) < 3000) {
+                            ++clicks;
+                            if (clicks <= 60u || clicks % 50u == 0u)
+                                std::fprintf(stderr, "[audio-output] click slot=%u rate=%u t=%llu ms at %s%u step=%d (click %llu)\\n",
+                                    slot, sample_rate, static_cast<unsigned long long>(now_ms), i == 0 ? "start " : "frame ",
+                                    i, step, clicks);
+                        }
+                        prev_step = step;
+                    }
+                    prev = cur;
+                }
+                if (frames) last_frame[slot][ch] = s16[(frames - 1) * channels + ch];
+            }
+            have_last[slot] = bytes >= block_align;
+        }
     }
 """),
 ])
