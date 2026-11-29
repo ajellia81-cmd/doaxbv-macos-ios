@@ -6,9 +6,11 @@
  * 16:9 so it keeps its proportions:
  *  - its screen-space quads and lines on the back buffer (a full-width quad,
  *    a backdrop or a fade, keeps the full width);
- *  - its 3D on the back buffer (menu item previews): fixed-function draws
- *    move their model origin (the shape is already right, projected at the
- *    screen's aspect), vertex programs scale through vs/vo;
+ *  - its 3D: on the back buffer fixed-function draws move their model
+ *    origin (the shape is already right, projected at the screen's aspect)
+ *    and vertex programs scale through vs/vo; into an offscreen target (item
+ *    previews, drawn into their slot by a pulled-in quad) x is widened back
+ *    by aspect / 16:9, as the picture is made for 16:9;
  *  - its reads of part of the back buffer (the frosted glass behind a
  *    panel): the presenter hands it the middle 16:9 stretched to the whole
  *    texture, so the copy, through any texture set or chain of offscreen
@@ -212,12 +214,24 @@ static void ios_port_center_transform(uint32_t device, RecompD3dPresenterDrawCom
     if (squeeze <= 0.0f) return;
     const uint32_t task = ios_port_task_function();
     const bool back = ios_port_on_backbuffer(device);
-    const bool pull = task == IOS_PORT_UI_TASK && back;
+    const bool ui = task == IOS_PORT_UI_TASK;
     ios_port_trace("3d", task, back, draw->fvf, draw->vertex_count, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, draw,
-        pull ? "moved to the middle" : task == IOS_PORT_UI_TASK ? "keep (offscreen)" : "keep (not the 2D task)");
-    if (!pull) return;
-    ios_port_shift_origin(draw->transform, squeeze);
-    for (uint32_t k = 0u; k < draw->blend_weight_count && k < 3u; ++k) ios_port_shift_origin(draw->blend_transforms[k], squeeze);
+        !ui ? "keep (not the 2D task)" : back ? "moved to the middle" : "offscreen, widened back to 16:9");
+    if (!ui) return;
+    if (back) {
+        ios_port_shift_origin(draw->transform, squeeze);
+        for (uint32_t k = 0u; k < draw->blend_weight_count && k < 3u; ++k)
+            ios_port_shift_origin(draw->blend_transforms[k], squeeze);
+        return;
+    }
+    /* Into an offscreen target (the shop's and menus' item previews, later
+       drawn into their slot by a quad that is pulled in like all the 2D):
+       the game projected it at the screen's aspect, which narrows it by
+       16:9 / aspect inside a picture made for 16:9. */
+    for (uint32_t r = 0u; r < 4u; ++r) {
+        draw->transform[r * 4u] /= squeeze;
+        for (uint32_t k = 0u; k < draw->blend_weight_count && k < 3u; ++k) draw->blend_transforms[k][r * 4u] /= squeeze;
+    }
 }
 
 /* Vertex programs: their screen mapping is vs * position + vo. */
