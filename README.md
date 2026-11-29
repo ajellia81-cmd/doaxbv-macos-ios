@@ -174,3 +174,9 @@ GPL-3.0-or-later (`LICENSE`). 앱에는 SDL3(zlib), extract-xiso(BSD 계열), ma
 업스트림 DOAXBV 포트(GPL-3.0-or-later)가 들어가고, 각 고지는 앱의 `Licenses/`에 있어요.
 *Dead or Alive Xtreme Beach Volleyball*은 Koei Tecmo의 상표예요. 이 프로젝트는 Koei Tecmo, Microsoft, Apple과
 관계가 없어요.
+
+### 사운드 확인용 덤프
+
+`settings.ini`에 `env.RECOMP_IOS_AUDIO_DUMP = 1`을 넣으면 게임이 각 음원에 넘겨준 소리를 볼륨·리샘플링 전 그대로
+`Documents/DOAXBV/audio-dump/<슬롯>-<시각ms>-<샘플레이트>hz-<채널>ch.wav`로 저장해요(총 1GB까지). 잡음이 게임 데이터에
+있는지 출력 쪽에서 생기는지 가릴 때 써요. 로그의 `[audio-output] click` 줄은 데이터 안에서 크게 튀는 지점이에요.
