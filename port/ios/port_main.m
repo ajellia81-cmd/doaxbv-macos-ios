@@ -103,6 +103,73 @@ static void make_dir(NSString *path)
     [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
 }
 
+/* Saves. The game keeps them in <disc>/.recomp-storage/partition1/UDATA/
+   54430007/<save>/ (doaxuser.dat, SaveMeta.xbx), which the Files app does
+   not show (a folder starting with a dot). So:
+   - every start copies UDATA to Documents/DOAXBV/Saves (a backup to look at);
+   - saves put in Documents/DOAXBV/SaveImport (any layout: each folder that
+     holds a doaxuser.dat is one save, a TitleMeta.xbx beside them goes too)
+     are copied in, after a dated backup of what was there, and the folder is
+     renamed SaveImport.imported-<date>. */
+static void port_saves(NSString *root, NSString *disc)
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *title = [disc stringByAppendingPathComponent:@".recomp-storage/partition1/UDATA/54430007"];
+    NSString *udata = title.stringByDeletingLastPathComponent;
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *stamp = [format stringFromDate:NSDate.date];
+
+    NSString *import = [root stringByAppendingPathComponent:@"SaveImport"];
+    NSMutableArray<NSString *> *saves = [NSMutableArray array];
+    NSMutableArray<NSString *> *title_files = [NSMutableArray array];
+    NSDirectoryEnumerator *walk = [fm enumeratorAtPath:import];
+    for (NSString *relative in walk) {
+        NSString *name = relative.lastPathComponent;
+        NSString *full = [import stringByAppendingPathComponent:relative];
+        if ([name caseInsensitiveCompare:@"doaxuser.dat"] == NSOrderedSame) {
+            [saves addObject:full.stringByDeletingLastPathComponent];
+        } else if ([name caseInsensitiveCompare:@"TitleMeta.xbx"] == NSOrderedSame ||
+                   [name caseInsensitiveCompare:@"TitleImage.xbx"] == NSOrderedSame) {
+            [title_files addObject:full];
+        }
+    }
+    if (saves.count > 0) {
+        if ([fm fileExistsAtPath:udata]) {
+            NSString *backup = [root stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"Saves-before-import-%@", stamp]];
+            [fm copyItemAtPath:udata toPath:backup error:nil];
+            SDL_Log("[ios-port] saves before the import kept in %s", backup.lastPathComponent.UTF8String);
+        }
+        make_dir(title);
+        for (NSString *save in saves) {
+            NSString *to = [title stringByAppendingPathComponent:save.lastPathComponent];
+            [fm removeItemAtPath:to error:nil];
+            NSError *error = nil;
+            if ([fm copyItemAtPath:save toPath:to error:&error]) {
+                SDL_Log("[ios-port] imported save %s", save.lastPathComponent.UTF8String);
+            } else {
+                SDL_Log("[ios-port] could not import save %s: %s", save.lastPathComponent.UTF8String,
+                        error.localizedDescription.UTF8String);
+            }
+        }
+        for (NSString *file in title_files) {
+            NSString *to = [title stringByAppendingPathComponent:file.lastPathComponent];
+            if (![fm fileExistsAtPath:to]) [fm copyItemAtPath:file toPath:to error:nil];
+        }
+        [fm moveItemAtPath:import
+                    toPath:[root stringByAppendingPathComponent:[NSString stringWithFormat:@"SaveImport.imported-%@", stamp]]
+                     error:nil];
+    }
+    make_dir(import);
+
+    NSString *visible = [root stringByAppendingPathComponent:@"Saves"];
+    if ([fm fileExistsAtPath:udata]) {
+        [fm removeItemAtPath:visible error:nil];
+        [fm copyItemAtPath:udata toPath:visible error:nil];
+    }
+}
+
 PORT_EXPORT int doaxbv_port_main(int argc, char **argv, int (*runner)(int, char **))
 {
     char base[PATH_MAX], documents[PATH_MAX];
@@ -154,6 +221,9 @@ PORT_EXPORT int doaxbv_port_main(int argc, char **argv, int (*runner)(int, char 
     char *slash = strrchr(disc, '/');
     if (slash) *slash = '\0';
     if (chdir(disc) != 0 && chdir(base) != 0) SDL_Log("[ios-port] chdir %s failed", disc);
+    @autoreleasepool {
+        port_saves(@(base), @(disc));
+    }
 
     char *args[] = {argc > 0 && argv && argv[0] ? argv[0] : "DOAXBV", "--xbe", xbe, "--vsync", NULL};
     SDL_Log("[ios-port] starting the runner: --xbe %s --vsync", xbe);

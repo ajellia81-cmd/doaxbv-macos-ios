@@ -180,3 +180,10 @@ GPL-3.0-or-later (`LICENSE`). 앱에는 SDL3(zlib), extract-xiso(BSD 계열), ma
 `settings.ini`에 `env.RECOMP_IOS_AUDIO_DUMP = 1`을 넣으면 게임이 각 음원에 넘겨준 소리를 볼륨·리샘플링 전 그대로
 `Documents/DOAXBV/audio-dump/<슬롯>-<시각ms>-<샘플레이트>hz-<채널>ch.wav`로 저장해요(총 1GB까지). 잡음이 게임 데이터에
 있는지 출력 쪽에서 생기는지 가릴 때 써요. 로그의 `[audio-output] click` 줄은 데이터 안에서 크게 튀는 지점이에요.
+
+### 세이브
+
+게임 세이브는 `Documents/DOAXBV/disc/.recomp-storage/partition1/UDATA/54430007/`에 있어요. 점으로 시작하는 폴더라 파일 앱에서
+안 보여서, 앱이 시작할 때마다 `Documents/DOAXBV/Saves`에 복사본(백업)을 만들어요. 다른 세이브를 넣으려면
+`Documents/DOAXBV/SaveImport`에 넣고 앱을 켜세요: `doaxuser.dat`가 든 폴더마다 세이브 하나로 들여오고(폴더 구조는 상관없음),
+원래 있던 세이브는 `Saves-before-import-<날짜>`에 남긴 뒤 `SaveImport`를 `SaveImport.imported-<날짜>`로 바꿔요.
