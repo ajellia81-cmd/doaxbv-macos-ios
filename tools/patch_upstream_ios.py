@@ -234,6 +234,31 @@ patch("d3d_presenter.h", [
 ])
 
 patch("audio_output_sdl.cpp", [
+    ("""extern "C" void recomp_audio_output_test_reset(void)
+{""",
+     """/* """ + MARK + """: after a long time in the background iOS can take the
+   app's sound path away (the audio session is ended or the media services
+   are reset) and the device SDL opened stays silent. The port calls this on
+   coming back: every voice is dropped and the device opened again; voices
+   come back with the game's next buffers. */
+extern "C" void recomp_ios_audio_reopen(void)
+{
+    {
+        std::lock_guard<std::mutex> lock(audio_mutex);
+        for (auto &voice : voices) destroyVoice(voice);
+        if (audio_device != 0) {
+            SDL_CloseAudioDevice(audio_device);
+            audio_device = 0;
+        }
+        attempted = false;
+    }
+    recomp_audio_output_initialize();
+    std::fprintf(stderr, "[audio-output] reopened the sound device after the app was away: %s\\n",
+        audio_device != 0 ? "ok" : SDL_GetError());
+}
+
+extern "C" void recomp_audio_output_test_reset(void)
+{"""),
     ("""bool putData(SdlVoice &voice, uint32_t slot, const void *data, uint32_t bytes)
 {""",
      """/* """ + MARK + """: RECOMP_IOS_AUDIO_DUMP=1 writes what the game hands
