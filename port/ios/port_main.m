@@ -17,6 +17,7 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <CommonCrypto/CommonHMAC.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,53 @@ static void make_dir(NSString *path)
     [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
 }
 
+/* A doaxuser.dat holds two records, each [8-byte XOR checksum][20-byte
+   signature][0x44 bytes][data]: 0x2178 bytes of data at 0, 0x970 at 0x21d8.
+   The game checks each signature as a non-roamable save:
+       HMAC-SHA1(hard disk key, HMAC-SHA1(title signature key, data))
+   with the keys of the console that wrote it. Under the runtime the title
+   signature key is 16 zero bytes and the hard disk key comes from its EEPROM
+   stand-in, 0x11..0x20, so a save from a real Xbox reads as damaged.
+   Re-signing it with those keys makes it the runtime's own. A record whose
+   checksum does not match its data is left alone. */
+static int port_resign_doax_save(NSString *path, bool write)
+{
+    NSMutableData *file = [NSMutableData dataWithContentsOfFile:path];
+    if (file.length != 0x2ba8u) return -1;
+    uint8_t *bytes = file.mutableBytes;
+    static const struct { size_t at, size; } records[] = {{0x0000u, 0x2178u}, {0x21d8u, 0x970u}};
+    uint8_t title_key[16] = {0}, hd_key[16];
+    for (int i = 0; i < 16; ++i) hd_key[i] = (uint8_t)(0x11 + i);
+    int signed_records = 0;
+    for (size_t r = 0; r < 2; ++r) {
+        uint8_t *record = bytes + records[r].at;
+        const uint8_t *data = record + 0x60u;
+        const size_t size = records[r].size;
+        uint64_t sum = 0;
+        for (size_t i = 0; i + 8u <= size; i += 8u) {
+            uint64_t word;
+            memcpy(&word, data + i, 8u);
+            sum ^= word;
+        }
+        for (size_t i = size & ~(size_t)7u; i < size; ++i) sum ^= (uint64_t)data[i] << (8u * (i & 7u));
+        uint64_t stored;
+        memcpy(&stored, record, 8u);
+        if (stored != sum) {
+            if (write) SDL_Log("[ios-port] %s record %zu: checksum does not match its data",
+                               path.lastPathComponent.UTF8String, r);
+            return -2; /* not a DOAX save as known: leave it */
+        }
+        uint8_t inner[CC_SHA1_DIGEST_LENGTH], outer[CC_SHA1_DIGEST_LENGTH];
+        CCHmac(kCCHmacAlgSHA1, title_key, sizeof title_key, data, size, inner);
+        CCHmac(kCCHmacAlgSHA1, hd_key, sizeof hd_key, inner, sizeof inner, outer);
+        if (memcmp(record + 8u, outer, sizeof outer) == 0) continue;
+        memcpy(record + 8u, outer, sizeof outer);
+        ++signed_records;
+    }
+    if (write && signed_records > 0) [file writeToFile:path atomically:YES];
+    return signed_records;
+}
+
 /* Saves. The game keeps them in <disc>/.recomp-storage/partition1/UDATA/
    54430007/<save>/ (doaxuser.dat, SaveMeta.xbx), which the Files app does
    not show (a folder starting with a dot). So:
@@ -162,6 +210,33 @@ static void port_saves(NSString *root, NSString *disc)
                      error:nil];
     }
     make_dir(import);
+
+    /* Every save, imported now or before, that another console signed gets
+       this runtime's signatures, once a save the runtime wrote itself shows
+       that they are worked out right (it needs no change): a wrong guess
+       would otherwise spoil good saves. */
+    NSMutableArray<NSString *> *files = [NSMutableArray array];
+    for (NSString *slot in [fm contentsOfDirectoryAtPath:title error:nil]) {
+        NSString *folder = [title stringByAppendingPathComponent:slot];
+        for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil]) {
+            if ([name caseInsensitiveCompare:@"doaxuser.dat"] == NSOrderedSame)
+                [files addObject:[folder stringByAppendingPathComponent:name]];
+        }
+    }
+    bool confirmed = false;
+    for (NSString *file in files) confirmed |= port_resign_doax_save(file, false) == 0;
+    for (NSString *file in files) {
+        NSString *slot = file.stringByDeletingLastPathComponent.lastPathComponent;
+        const int differ = port_resign_doax_save(file, false);
+        if (differ <= 0) continue;
+        if (!confirmed) {
+            SDL_Log("[ios-port] save %s is signed by another console; no save of this runtime to check the "
+                    "keys against yet, so it is left as it is (save once in the game, then start again)", slot.UTF8String);
+            continue;
+        }
+        port_resign_doax_save(file, true);
+        SDL_Log("[ios-port] save %s: %d record(s) signed for this runtime", slot.UTF8String, differ);
+    }
 
     NSString *visible = [root stringByAppendingPathComponent:@"Saves"];
     if ([fm fileExistsAtPath:udata]) {

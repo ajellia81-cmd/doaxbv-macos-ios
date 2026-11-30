@@ -187,3 +187,8 @@ GPL-3.0-or-later (`LICENSE`). 앱에는 SDL3(zlib), extract-xiso(BSD 계열), ma
 안 보여서, 앱이 시작할 때마다 `Documents/DOAXBV/Saves`에 복사본(백업)을 만들어요. 다른 세이브를 넣으려면
 `Documents/DOAXBV/SaveImport`에 넣고 앱을 켜세요: `doaxuser.dat`가 든 폴더마다 세이브 하나로 들여오고(폴더 구조는 상관없음),
 원래 있던 세이브는 `Saves-before-import-<날짜>`에 남긴 뒤 `SaveImport`를 `SaveImport.imported-<날짜>`로 바꿔요.
+
+다른 Xbox에서 만든 세이브는 그 Xbox의 키로 서명돼 있어서 게임이 "손상"으로 봐요. 앱은 시작할 때 이런 세이브를 이
+런타임의 키로 다시 서명해요(`doaxuser.dat` 두 레코드: XOR 체크섬 + HMAC-SHA1(HDD 키, HMAC-SHA1(타이틀 키, 데이터))).
+키 계산이 맞는지는 이 런타임이 직접 만든 세이브가 그대로 통과하는지로 먼저 확인하고, 그런 세이브가 하나도 없으면
+손대지 않아요(게임에서 한 번 저장한 뒤 다시 켜면 돼요).
