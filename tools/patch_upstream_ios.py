@@ -259,98 +259,10 @@ extern "C" void recomp_ios_audio_reopen(void)
 
 extern "C" void recomp_audio_output_test_reset(void)
 {"""),
-    ("""bool putData(SdlVoice &voice, uint32_t slot, const void *data, uint32_t bytes)
-{""",
-     """/* """ + MARK + """: RECOMP_IOS_AUDIO_DUMP=1 writes what the game hands
-   each voice, before any gain or resampling, to
-   Documents/DOAXBV/audio-dump/<slot>-<ms>-<rate>hz-<channels>ch.wav: one
-   file per voice, a new one when its slot starts a new sound. */
-struct IosDumpFile {
-    std::FILE *file = nullptr;
-    uint32_t data_bytes = 0;
-};
-IosDumpFile ios_dump_files[kVoiceCount];
-uint64_t ios_dump_total;
-
-bool iosDumpEnabled()
-{
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *value = std::getenv("RECOMP_IOS_AUDIO_DUMP");
-        enabled = value != nullptr && std::strcmp(value, "1") == 0;
-    }
-    return enabled == 1;
-}
-
-void iosDumpPut32(std::FILE *f, uint32_t v)
-{
-    const uint8_t b[4] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
-    std::fwrite(b, 1, 4, f);
-}
-
-void iosDumpHeader(std::FILE *f, uint32_t rate, uint32_t channels, uint32_t bits, uint32_t data_bytes)
-{
-    const uint32_t align = channels * bits / 8u;
-    std::fseek(f, 0, SEEK_SET);
-    std::fwrite("RIFF", 1, 4, f);
-    iosDumpPut32(f, 36u + data_bytes);
-    std::fwrite("WAVEfmt ", 1, 8, f);
-    iosDumpPut32(f, 16u);
-    iosDumpPut32(f, 1u | (channels << 16));
-    iosDumpPut32(f, rate);
-    iosDumpPut32(f, rate * align);
-    iosDumpPut32(f, align | (bits << 16));
-    std::fwrite("data", 1, 4, f);
-    iosDumpPut32(f, data_bytes);
-}
-
-void iosDumpClose(uint32_t slot)
-{
-    IosDumpFile &d = ios_dump_files[slot];
-    if (d.file) std::fclose(d.file);
-    d = IosDumpFile{};
-}
-
-void iosDumpOpen(uint32_t slot, uint32_t rate, uint32_t channels, uint32_t bits)
-{
-    if (!iosDumpEnabled()) return;
-    iosDumpClose(slot);
-    if (ios_dump_total > 1024ull * 1024ull * 1024ull) return; /* 1 GB is plenty */
-    const char *home = std::getenv("HOME");
-    if (home == nullptr) return;
-    char path[1024];
-    std::snprintf(path, sizeof path, "%s/Documents/DOAXBV/audio-dump", home);
-    static bool made;
-    if (!made) {
-        SDL_CreateDirectory(path);
-        made = true;
-    }
-    std::snprintf(path, sizeof path, "%s/Documents/DOAXBV/audio-dump/%02u-%08llu-%uhz-%uch.wav", home, slot,
-        static_cast<unsigned long long>(SDL_GetTicks()), rate, channels);
-    IosDumpFile &d = ios_dump_files[slot];
-    d.file = std::fopen(path, "wb");
-    if (d.file) iosDumpHeader(d.file, rate, channels, bits, 0u);
-}
-
-void iosDumpWrite(uint32_t slot, const uint8_t *pcm, uint32_t bytes, uint32_t rate, uint32_t channels, uint32_t bits)
-{
-    IosDumpFile &d = ios_dump_files[slot];
-    if (!d.file) return;
-    std::fseek(d.file, 0, SEEK_END);
-    std::fwrite(pcm, 1, bytes, d.file);
-    d.data_bytes += bytes;
-    ios_dump_total += bytes;
-    iosDumpHeader(d.file, rate, channels, bits, d.data_bytes);
-    if (d.data_bytes > 64u * 1024u * 1024u) iosDumpClose(slot);
-}
-
-bool putData(SdlVoice &voice, uint32_t slot, const void *data, uint32_t bytes)
-{"""),
     ("""        voice.gain = 1.0f;
         voice.ratio = 1.0f;""",
      """        voice.gain = -1.0f; /* """ + MARK + """: no gain yet, start at the first */
-        voice.ratio = 1.0f;
-        iosDumpOpen(slot, sample_rate, channels, bits_per_sample);"""),
+        voice.ratio = 1.0f;"""),
     ("""    if (gain != voice.gain) {
         voice.gain = gain;
         SDL_SetAudioStreamGain(voice.stream, gain);
@@ -389,55 +301,6 @@ bool putData(SdlVoice &voice, uint32_t slot, const void *data, uint32_t bytes)
     ++submitted_buffers;"""),
     ("""constexpr uint32_t kPrerollMs = 50;""",
      """constexpr uint32_t kPrerollMs = 80; /* """ + MARK + """: iOS wakes the pump less evenly */"""),
-    ("""    if (starved && voice.bytes_submitted > 0) ++underruns;
-""", """    if (starved && voice.bytes_submitted > 0) ++underruns;
-    { /* """ + MARK + """: a voice that ran dry while it was still being fed
-         (its last buffer came under half a second ago) is heard as a gap. */
-        static uint64_t last_submit_ms[kVoiceCount];
-        static unsigned long long gaps;
-        const uint64_t now_ms = SDL_GetTicks();
-        if (starved && voice.bytes_submitted > 0 && now_ms - last_submit_ms[slot] < 500u) {
-            ++gaps;
-            if (gaps <= 50u || gaps % 100u == 0u)
-                std::fprintf(stderr, "[audio-output] ran dry slot=%u rate=%u t=%llu ms after %llu ms (gap %llu)\\n", slot,
-                    sample_rate, static_cast<unsigned long long>(now_ms), static_cast<unsigned long long>(now_ms - last_submit_ms[slot]), gaps);
-        }
-        last_submit_ms[slot] = now_ms;
-        /* A click in what the game hands over: one step far larger than the
-           steps around it, inside a buffer or across from the last one. */
-        static int16_t last_frame[kVoiceCount][2];
-        static bool have_last[kVoiceCount];
-        static unsigned long long clicks, slot_clicks[kVoiceCount];
-        if (bits_per_sample == 16) {
-            const int16_t *s16 = reinterpret_cast<const int16_t *>(pcm);
-            const uint32_t frames = bytes / block_align;
-            for (uint32_t ch = 0; ch < channels; ++ch) {
-                int prev = have_last[slot] && !starved ? last_frame[slot][ch] : INT32_MIN;
-                int prev_step = 0;
-                for (uint32_t i = 0; i < frames; ++i) {
-                    const int cur = s16[i * channels + ch];
-                    if (prev != INT32_MIN) {
-                        const int step = cur - prev;
-                        const int next = i + 1 < frames ? s16[(i + 1) * channels + ch] - cur : 0;
-                        if (std::abs(step) > 12000 && std::abs(prev_step) < 3000 && std::abs(next) < 3000) {
-                            ++clicks;
-                            ++slot_clicks[slot];
-                            if (slot_clicks[slot] <= 20u || slot_clicks[slot] % 50u == 0u)
-                                std::fprintf(stderr, "[audio-output] click slot=%u rate=%u ch=%u t=%llu ms at %s%u step=%d (slot click %llu, all %llu)\\n",
-                                    slot, sample_rate, channels, static_cast<unsigned long long>(now_ms),
-                                    i == 0 ? "start " : "frame ", i, step, slot_clicks[slot], clicks);
-                        }
-                        prev_step = step;
-                    }
-                    prev = cur;
-                }
-                if (frames) last_frame[slot][ch] = s16[(frames - 1) * channels + ch];
-            }
-            have_last[slot] = bytes >= block_align;
-        }
-        iosDumpWrite(slot, pcm, bytes, sample_rate, channels, bits_per_sample);
-    }
-"""),
 ])
 
 patch("dsound_service_adapter.c", [
