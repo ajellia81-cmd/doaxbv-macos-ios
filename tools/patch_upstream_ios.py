@@ -299,8 +299,6 @@ extern "C" void recomp_audio_output_test_reset(void)
     }
 
     ++submitted_buffers;"""),
-    ("""constexpr uint32_t kPrerollMs = 50;""",
-     """constexpr uint32_t kPrerollMs = 80; /* """ + MARK + """: iOS wakes the pump less evenly */"""),
 ])
 
 patch("dsound_service_adapter.c", [
